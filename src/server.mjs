@@ -242,14 +242,6 @@ async function handleMessages(req, res) {
     [`${config.models.families.haiku.model}@${config.models.families.haiku.effort}`, config.models.families.haiku.effort],
   ]);
   const internalBackgroundEffort = !isSubagent ? internalBackgroundEfforts.get(anthReq.model) : null;
-  const latestUser = [...body.input].reverse().find((item) => item?.role === 'user');
-  const latestUserText = (latestUser?.content || [])
-    .filter((part) => part?.type === 'input_text')
-    .map((part) => part.text)
-    .join('\n');
-  const isStatusCommand = !isSubagent &&
-    /Run this command exactly once:/i.test(latestUserText) &&
-    /scripts[\\/]control\.mjs.{0,20}\bstatus\b/i.test(latestUserText);
   resolved.subagent = isSubagent;
   if (isSubagent && config.subagent?.force !== false) {
     body.model = config.subagent.model;
@@ -301,7 +293,7 @@ async function handleMessages(req, res) {
     // Claude's own low-cost label/accounting probes use the effort-qualified
     // family aliases exported by the launcher. Direct CLI suffixes are
     // normalized at the launcher boundary, so these exact IDs are internal.
-    background: resolved.subagent || Boolean(internalBackgroundEffort) || isStatusCommand,
+    background: resolved.subagent || Boolean(internalBackgroundEffort),
     subagent: resolved.subagent,
   };
 
@@ -432,7 +424,7 @@ function handleModels(res) {
   });
 }
 
-// Read-only state used by the isolated status command and footer.
+// Read-only state used by the backend-aware footer and diagnostics.
 function handleControl(req, res) {
   if (req.method !== 'GET') return sendError(res, 405, 'gptCode model and effort are controlled by the native /model and /effort menus');
   respondJson(res, controlState());

@@ -381,37 +381,6 @@ test('/control is read-only and native model/effort selections stay authoritativ
   assert.equal(lastUpstreamBody.reasoning.effort, 'xhigh');
 });
 
-test('the gpt-status skill does not replace the prior user-work audit entry', async () => {
-  const before = await fetch(`${PROXY}/audit?n=50`, { headers: HEADERS }).then((res) => res.json());
-  await fetch(`${PROXY}/v1/messages`, {
-    method: 'POST',
-    headers: HEADERS,
-    body: JSON.stringify({
-      model: 'gpt-5.6-sol',
-      max_tokens: 100,
-      messages: [{ role: 'user', content: 'Run this command exactly once:\nnode "C:/plugin/scripts/control.mjs" status' }],
-    }),
-  });
-  const after = await fetch(`${PROXY}/audit?n=50`, { headers: HEADERS }).then((res) => res.json());
-  assert.deepEqual(after.entries, before.entries);
-
-  await fetch(`${PROXY}/v1/messages`, {
-    method: 'POST',
-    headers: HEADERS,
-    body: JSON.stringify({
-      model: 'gpt-5.6-sol',
-      max_tokens: 100,
-      messages: [
-        { role: 'user', content: 'Run this command exactly once:\nnode "C:/plugin/scripts/control.mjs" status' },
-        { role: 'assistant', content: 'Done.' },
-        { role: 'user', content: 'Now do normal work.' },
-      ],
-    }),
-  });
-  const normal = await fetch(`${PROXY}/audit?n=50`, { headers: HEADERS }).then((res) => res.json());
-  assert.equal(normal.entries.length, before.entries.length + 1);
-});
-
 test('spawned subagents preserve native inheritance and remain separately observable', async () => {
   // Record a heavy Terra main turn first.
   await fetch(`${PROXY}/v1/messages`, {

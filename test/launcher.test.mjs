@@ -59,7 +59,6 @@ test('launcher-only flags are consumed while Claude flags pass through', () => {
   ]);
   assert.equal(parsed.gptModel, 'gpt-5.6-terra');
   assert.equal(parsed.clean, true);
-  assert.equal(parsed.noPlugin, true);
   assert.equal(parsed.claudeModel, null);
   assert.equal(parsed.hasEffort, true);
   assert.deepEqual(parsed.claudeArgs, ['--effort', 'high', '-p', 'hello']);

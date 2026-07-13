@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows Keep a Changelog and releases use Semantic Versioning.
 
+## [1.0.4] - 2026-07-13
+
+### Changed
+
+- Claude's built-in `/status` screen is now the canonical zero-token session/model/connection view, paired with the always-visible gptCode model/effort/OAuth footer.
+- Removed the redundant `/gptcode:gpt-status` model-invoked skill and stopped loading a session plugin solely for status. The legacy `--no-gptcode-plugin` launcher flag remains an accepted no-op for compatibility.
+
 ## [1.0.3] - 2026-07-13
 
 ### Changed

@@ -62,7 +62,6 @@ Usage:
   gptcode --model FAMILY           Select opus/sonnet/haiku as a GPT mapping
   gptcode --gpt-model MODEL        Select the starting GPT model directly
   gptcode --clean                  Ignore project/local Claude settings
-  gptcode --no-gptcode-plugin      Disable the bundled session plugin
   gptcode doctor                   Verify prerequisites, OAuth, and isolation
   gptcode auth status              Show safe Codex OAuth status
   gptcode config path              Print the per-user configuration path
@@ -72,7 +71,7 @@ Usage:
 Interactive controls:
   /model                           Choose Sol or Terra in Claude's native menu
   /effort                          Choose auto/low/medium/high/xhigh/max/Ultracode
-  /gptcode:gpt-status              Verify main and workflow-worker routing
+  /status                          Show native session, GPT model, and connection status
 
 Claude Code arguments pass through except gptCode's own flags, --model, and --settings,
 which is safely merged into a temporary isolated settings file. gptCode never
@@ -137,7 +136,6 @@ async function launchClaude() {
     const env = buildClaudeEnvironment(config, proxy.port, token, parsed);
     const args = ['--settings', settingsFile];
     if (parsed.clean) args.push('--setting-sources', 'user', '--strict-mcp-config');
-    if (!parsed.noPlugin) args.push('--plugin-dir', path.join(ROOT, 'claude-plugin'));
     const impliedEffort = familyEffort(config, parsed);
     if (impliedEffort && !parsed.hasEffort) args.push('--effort', impliedEffort);
     args.push(...parsed.claudeArgs);
@@ -157,7 +155,6 @@ function parseLauncherArgs(args) {
   let gptModel = null;
   let claudeModel = null;
   let clean = false;
-  let noPlugin = false;
   let userSettings = null;
   let hasEffort = false;
   let detached = null;
@@ -178,7 +175,8 @@ function parseLauncherArgs(args) {
     } else if (arg === '--clean') {
       clean = true;
     } else if (arg === '--no-gptcode-plugin') {
-      noPlugin = true;
+      // Backward-compatible no-op since 1.0.4. The bundled status skill was
+      // removed once native /status became the canonical zero-token view.
     } else if (arg === '--settings') {
       userSettings = readSettings(requiredValue(args, ++index, '--settings'));
     } else if (arg.startsWith('--settings=')) {
@@ -192,7 +190,7 @@ function parseLauncherArgs(args) {
   if (gptModel && claudeModel) {
     throw new Error('--gpt-model and --model are mutually exclusive; choose one model selector');
   }
-  return { claudeArgs, gptModel, claudeModel, clean, noPlugin, userSettings, hasEffort, detached };
+  return { claudeArgs, gptModel, claudeModel, clean, userSettings, hasEffort, detached };
 }
 
 function familyEffort(config, parsed) {

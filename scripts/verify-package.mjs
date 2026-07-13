@@ -28,8 +28,6 @@ const required = [
   'bin/gptcode.js',
   'src/server.mjs',
   'src/auth.mjs',
-  'claude-plugin/.claude-plugin/plugin.json',
-  'claude-plugin/scripts/control.mjs',
   'gptcode.config.example.json',
 ];
 const missing = required.filter((file) => !files.has(file));

@@ -67,7 +67,7 @@ gptcode --clean                              # ignore project/local settings
 gptcode doctor                               # prerequisites and auth check
 ```
 
-Most unrecognized options pass through to Claude Code. This includes permission modes, tool controls, MCP configuration, output formats, session resume, foreground worktrees/agents, and structured output. Detached `--bg`, `--background`, and `--tmux` modes are rejected because their worker process would outlive the session-local proxy. Claude installation commands (`update`, `upgrade`, `install`) are also blocked so gptCode cannot modify the shared normal-Claude executable. gptCode consumes `--model`, `--gpt-model`, `--clean`, `--no-gptcode-plugin`, and `--settings`; family model names are normalized to their real GPT IDs, and user settings are merged into a temporary file inside the isolated gptCode profile.
+Most unrecognized options pass through to Claude Code. This includes permission modes, tool controls, MCP configuration, output formats, session resume, foreground worktrees/agents, and structured output. Detached `--bg`, `--background`, and `--tmux` modes are rejected because their worker process would outlive the session-local proxy. Claude installation commands (`update`, `upgrade`, `install`) are also blocked so gptCode cannot modify the shared normal-Claude executable. gptCode consumes `--model`, `--gpt-model`, `--clean`, and `--settings`; family model names are normalized to their real GPT IDs, and user settings are merged into a temporary file inside the isolated gptCode profile. The former `--no-gptcode-plugin` flag remains an accepted no-op for script compatibility.
 
 ### Model and effort controls
 
@@ -78,19 +78,11 @@ Claude Code starts on the real GPT model ID and labels it truthfully (for exampl
 | GPT-5.6 Sol via gptCode | `gpt-5.6-sol` |
 | GPT-5.6 Terra via gptCode | `gpt-5.6-terra` |
 
-Use Claude's native `/model`, `/effort`, `--model`, and `--effort` controls for normal work. The built-in effort slider exposes auto, low, medium, high, xhigh, max, and Ultracode; Ultracode uses GPT xhigh reasoning with Claude Code's workflow preset. Some explanatory copy inside Claude's native menu still names Claude families because that text is built into the shell; the gptCode footer and status command are the canonical routing display.
+Use Claude's native `/model`, `/effort`, `--model`, and `--effort` controls for normal work. The built-in effort slider exposes auto, low, medium, high, xhigh, max, and Ultracode; Ultracode uses GPT xhigh reasoning with Claude Code's workflow preset. Some explanatory copy inside Claude's native menu still names Claude families because that text is built into the shell; the gptCode footer and native status screen are the canonical routing display.
 
 Press `Enter` in `/model` to save the choice inside gptCode's isolated Claude profile, or `s` for the current session only. The saved choice is honored on the next `gptcode` launch and never changes normal Claude Code's settings. `fable` is an internal compatibility row used to render the alternate GPT option; do not pass it on the command line.
 
-The bundled session-only plugin adds one backend verification command. It reports both the latest main turn and latest built-in workflow/Agent worker without allowing the worker to replace the main footer:
-
-```text
-/gptcode:gpt-status
-```
-
-Because Claude Code implements custom slash commands as model-invoked skills, this diagnostic uses a normal GPT tool turn to read the local proxy. For zero-token, always-on confirmation, use the gptCode footer instead.
-
-The plugin is loaded with `--plugin-dir` only inside gptCode. It is never installed into normal Claude Code. Use `--no-gptcode-plugin` to disable it for a run.
+Use Claude's built-in `/status` command for the session version, ID, working directory, active GPT model, and loopback connection. It is shell-owned, opens immediately, and consumes no GPT turn. The always-visible gptCode footer adds the current effort and truthful `Codex OAuth` backend label. Together they replace the former `/gptcode:gpt-status` skill, which was removed because invoking a custom status skill unnecessarily consumed a model turn.
 
 ## OAuth only—no API key
 
@@ -128,7 +120,7 @@ Claude isolation is a release invariant, not a convention. Codex OAuth ownership
 | Claude user state | `~/.claude` | `~/.gptcode/claude` via `CLAUDE_CONFIG_DIR` |
 | Native picker alias state | none | `~/.gptcode/picker-state.json`, used only to restore the stable GPT target Claude saved as `fable` |
 | Claude session history | normal Claude profile | isolated gptCode profile |
-| Claude plugins/skills/hooks | normal Claude profile | isolated profile plus bundled session plugin |
+| Claude plugins/skills/hooks | normal Claude profile | isolated gptCode profile |
 | Provider environment | caller's normal environment | protected loopback routing; provider credentials and proxy variables stripped from child |
 | Local proxy | none | `127.0.0.1` random port and random per-launch token |
 | Codex refresh token | owned by Codex | never accessed, used, exposed, or written by gptCode |
@@ -201,7 +193,7 @@ Supported environment variables:
 - Malformed function-call arguments fail translation instead of becoming `{}`.
 - Codex's subscription backend is stream-only; gptCode aggregates streams when Claude requested JSON.
 - The backend currently rejects `max_output_tokens`, so gptCode cannot enforce Claude's requested output cap upstream.
-- Claude's `--output-format json` cost fields are calculated from the virtual Claude family and are not authoritative for ChatGPT-plan usage. Use `/gptcode:gpt-status` for the backend-confirmed model/effort; use Codex/ChatGPT account surfaces for quota information.
+- Claude's `--output-format json` cost fields are calculated from the virtual Claude family and are not authoritative for ChatGPT-plan usage. Use native `/status` plus the gptCode footer for current routing; use Codex/ChatGPT account surfaces for quota information.
 - Detached/background Agent View modes are intentionally rejected until gptCode has a durable isolated proxy broker. The launcher blocks detached flags and interactive `agents`, and disables the in-session Agent View affordance; foreground built-in Agent and Workflow tools remain supported.
 
 ## CLI reference
@@ -274,19 +266,11 @@ npm run check
 
 The offline suite covers OAuth selection and non-mutation, dedicated-profile boundaries, request/response translation, streaming, CRLF framing, parallel calls, structured output, refusals, config merging, proxy authentication, model/effort control, launcher isolation, native subagent inheritance/observability, unsafe detached-mode rejection, and package contents.
 
-Validate the bundled Claude plugin with an installed Claude CLI:
-
-```powershell
-$env:CLAUDE_CONFIG_DIR = "$env:TEMP\gptcode-plugin-validation"
-claude plugin validate .\claude-plugin
-```
-
 See [CONTRIBUTING.md](./CONTRIBUTING.md), [SECURITY.md](./SECURITY.md), and [CHANGELOG.md](./CHANGELOG.md).
 
 ## Release checklist
 
 - `npm run check` passes on Node 20 and 22 across Windows, macOS, and Linux.
-- `claude plugin validate ./claude-plugin` passes on the minimum supported Claude version.
 - A packed-tarball install exposes `gptcode --help` and `gptcode doctor`.
 - A live OAuth smoke test confirms the backend model and effort.
 - Normal `~/.claude` and Codex auth bytes are unchanged when no refresh is required.
