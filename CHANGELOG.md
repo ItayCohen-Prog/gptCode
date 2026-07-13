@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows Keep a Changelog and releases use Semantic Versioning.
 
+## [1.0.1] - 2026-07-13
+
+### Fixed
+
+- Claude Code's startup card and model accounting now use the selected GPT model ID instead of a misleading Claude compatibility name.
+- Custom model metadata gives the GPT model a truthful display name and declares its supported effort/thinking controls.
+
 ## [1.0.0] - 2026-07-13
 
 ### Added

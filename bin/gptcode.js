@@ -33,6 +33,7 @@ function printHelp() {
 Usage:
   gptcode [claude options]          Start an isolated interactive session
   gptcode -p "prompt"              Run Claude Code print mode with GPT
+  gptcode --model FAMILY           Select opus/sonnet/haiku as a GPT mapping
   gptcode --gpt-model MODEL        Override the upstream GPT model
   gptcode --clean                  Ignore project/local Claude settings
   gptcode --no-gptcode-plugin      Disable the bundled session plugin
@@ -42,7 +43,7 @@ Usage:
   gptcode config init              Create a starter per-user configuration
   gptcode serve [--port PORT]      Run only the local translation proxy
 
-Claude Code arguments pass through except gptCode's own flags and --settings,
+Claude Code arguments pass through except gptCode's own flags, --model, and --settings,
 which is safely merged into a temporary isolated settings file. gptCode never
 uses an OpenAI API key and stores Claude state under GPTCODE_HOME (default
 ~/.gptcode). GPTCODE_CONFIG selects another config file; GPTCODE_CODEX_HOME
@@ -80,7 +81,8 @@ async function launchClaude() {
   process.once('SIGTERM', onSignal);
 
   try {
-    const sessionSettings = buildSessionSettings(config, parsed.userSettings);
+    const selectedModel = resolveSelectedModel(config, parsed);
+    const sessionSettings = buildSessionSettings(config, parsed.userSettings, selectedModel);
     settingsFile = writeSessionSettings(config, sessionSettings);
     const env = buildClaudeEnvironment(config, proxy.port, token, parsed);
     const args = ['--settings', settingsFile];
@@ -101,6 +103,7 @@ async function launchClaude() {
 function parseLauncherArgs(args) {
   const claudeArgs = [];
   let gptModel = null;
+  let claudeModel = null;
   let clean = false;
   let noPlugin = false;
   let userSettings = null;
@@ -111,6 +114,10 @@ function parseLauncherArgs(args) {
       gptModel = requiredValue(args, ++index, '--gpt-model');
     } else if (arg.startsWith('--gpt-model=')) {
       gptModel = requiredInlineValue(arg, '--gpt-model');
+    } else if (arg === '--model') {
+      claudeModel = requiredValue(args, ++index, '--model');
+    } else if (arg.startsWith('--model=')) {
+      claudeModel = requiredInlineValue(arg, '--model');
     } else if (arg === '--clean') {
       clean = true;
     } else if (arg === '--no-gptcode-plugin') {
@@ -123,7 +130,7 @@ function parseLauncherArgs(args) {
       claudeArgs.push(arg);
     }
   }
-  return { claudeArgs, gptModel, clean, noPlugin, userSettings };
+  return { claudeArgs, gptModel, claudeModel, clean, noPlugin, userSettings };
 }
 
 function requiredValue(args, index, flag) {
@@ -147,16 +154,32 @@ function readSettings(value) {
   }
 }
 
-function buildSessionSettings(config, userSettings) {
+function buildSessionSettings(config, userSettings, modelOverride = null) {
   const statuslinePath = path.join(ROOT, 'src', 'statusline.mjs').replace(/\\/g, '/');
+  const defaultTarget = config.models.families[config.launcher.defaultFamily] ?? config.models.default;
+  const requestedModel = modelOverride || userSettings?.model || defaultTarget.model;
+  const selectedModel = config.models.families[requestedModel]?.model ?? requestedModel;
+  const targetModels = [
+    selectedModel,
+    config.models.default?.model,
+    ...Object.values(config.models.families ?? {}).map((target) => target?.model),
+    config.subagent?.model,
+  ].filter(Boolean);
+  const availableModels = [...new Set([...targetModels, 'opus', 'sonnet', 'haiku'])];
   const generated = {
-    model: config.launcher.defaultFamily,
-    availableModels: ['opus', 'sonnet', 'haiku'],
+    // Select the real GPT ID. Starting from the `opus` alias makes Claude Code
+    // report a Claude model in its startup card even though the proxy routes GPT.
+    model: selectedModel,
+    availableModels,
+    enforceAvailableModels: true,
     ...(config.launcher.statusLine === false
       ? {}
       : { statusLine: { type: 'command', command: `node "${statuslinePath}"`, padding: 0 } }),
   };
-  return deepObjectMerge(generated, userSettings ?? {});
+  const merged = deepObjectMerge(generated, userSettings ?? {});
+  // The requested model was normalized above. Keep routing fields protected so
+  // Claude's built-in "Default" entry cannot restore a misleading Claude label.
+  return { ...merged, model: selectedModel, availableModels, enforceAvailableModels: true };
 }
 
 function writeSessionSettings(config, settings) {
@@ -170,17 +193,33 @@ function writeSessionSettings(config, settings) {
 function buildClaudeEnvironment(config, port, token, parsed) {
   const env = { ...process.env, ...config.launcher.env };
   for (const name of RESERVED_PROVIDER_ENV) delete env[name];
+  const opus = config.models.families.opus;
+  const sonnet = config.models.families.sonnet;
+  const haiku = config.models.families.haiku;
+  const selectedModel = resolveSelectedModel(config, parsed);
+  const capabilities = 'effort,xhigh_effort,max_effort,thinking,adaptive_thinking,interleaved_thinking';
   Object.assign(env, {
     CLAUDE_CONFIG_DIR: config.claudeHome,
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
     ANTHROPIC_AUTH_TOKEN: token,
-    ANTHROPIC_MODEL: config.launcher.defaultFamily,
-    ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-4-7',
-    ANTHROPIC_DEFAULT_SONNET_MODEL: 'claude-sonnet-4-6',
-    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-4-5',
-    ANTHROPIC_SMALL_FAST_MODEL: 'claude-haiku-4-5',
-    CLAUDE_CODE_SUBAGENT_MODEL: 'claude-opus-4-7',
-    CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1',
+    ANTHROPIC_MODEL: selectedModel,
+    ANTHROPIC_CUSTOM_MODEL_OPTION: selectedModel,
+    ANTHROPIC_CUSTOM_MODEL_OPTION_NAME: modelDisplayName(selectedModel),
+    ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION: 'GPT model routed through Codex OAuth by gptCode',
+    ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES: capabilities,
+    ANTHROPIC_DEFAULT_OPUS_MODEL: opus.model,
+    ANTHROPIC_DEFAULT_OPUS_MODEL_NAME: modelDisplayName(opus.model),
+    ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION: 'Frontier GPT model routed through Codex OAuth by gptCode',
+    ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES: capabilities,
+    ANTHROPIC_DEFAULT_SONNET_MODEL: sonnet.model,
+    ANTHROPIC_DEFAULT_SONNET_MODEL_NAME: modelDisplayName(sonnet.model),
+    ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION: 'Balanced GPT model routed through Codex OAuth by gptCode',
+    ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES: capabilities,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: haiku.model,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME: modelDisplayName(haiku.model),
+    ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION: 'Fast GPT configuration routed through Codex OAuth by gptCode',
+    ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES: capabilities,
+    CLAUDE_CODE_SUBAGENT_MODEL: config.subagent.model,
     API_TIMEOUT_MS: String(config.upstream.timeoutMs),
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     DISABLE_TELEMETRY: '1',
@@ -191,21 +230,53 @@ function buildClaudeEnvironment(config, port, token, parsed) {
   return env;
 }
 
+function resolveSelectedModel(config, parsed = {}) {
+  const defaultTarget = config.models.families[config.launcher.defaultFamily] ?? config.models.default;
+  const requested = parsed.gptModel || parsed.claudeModel || parsed.userSettings?.model || defaultTarget.model;
+  return config.models.families[requested]?.model ?? requested;
+}
+
+function modelDisplayName(model) {
+  const known = {
+    'gpt-5.6-sol': 'GPT-5.6 Sol',
+    'gpt-5.6-terra': 'GPT-5.6 Terra',
+  };
+  return `${known[model] ?? model} via gptCode`;
+}
+
 const RESERVED_PROVIDER_ENV = [
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_MODEL',
+  'ANTHROPIC_CUSTOM_MODEL_OPTION',
+  'ANTHROPIC_CUSTOM_MODEL_OPTION_NAME',
+  'ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION',
+  'ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES',
   'ANTHROPIC_DEFAULT_OPUS_MODEL',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL_NAME',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES',
   'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL_NAME',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES',
   'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES',
   'ANTHROPIC_SMALL_FAST_MODEL',
+  'ANTHROPIC_DEFAULT_FABLE_MODEL',
+  'ANTHROPIC_DEFAULT_FABLE_MODEL_NAME',
+  'ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION',
+  'ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES',
   'CLAUDE_CONFIG_DIR',
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_FOUNDRY',
   'CLAUDE_CODE_USE_MANTLE',
   'CLAUDE_CODE_USE_VERTEX',
   'CLAUDE_CODE_OAUTH_TOKEN',
+  'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY',
   'CODEX_ACCESS_TOKEN',
   'OPENAI_API_KEY',
   'OPENAI_BASE_URL',
@@ -429,4 +500,5 @@ export {
   buildSessionSettings,
   deepObjectMerge,
   parseLauncherArgs,
+  resolveSelectedModel,
 };

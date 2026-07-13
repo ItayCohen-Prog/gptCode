@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 
 const CHATGPT_CODEX_BASE = 'https://chatgpt.com/backend-api/codex';
-const USER_AGENT = 'gptcode/1.0.0 (Codex OAuth broker)';
+const USER_AGENT = 'gptcode/1.0.1 (Codex OAuth broker)';
 const REFRESH_SKEW_SECONDS = 300;
 
 export function codexHome() {
@@ -208,7 +208,7 @@ export function refreshViaCodex({ timeoutMs = 20_000 } = {}) {
         method: 'initialize',
         id: 1,
         params: {
-          clientInfo: { name: 'gptcode', title: 'gptCode OAuth Broker', version: '1.0.0' },
+          clientInfo: { name: 'gptcode', title: 'gptCode OAuth Broker', version: '1.0.1' },
           capabilities: { optOutNotificationMethods: ['account/updated'] },
         },
       });

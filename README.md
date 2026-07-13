@@ -67,11 +67,11 @@ gptcode --clean                              # ignore project/local settings
 gptcode doctor                               # prerequisites and auth check
 ```
 
-All unrecognized options pass through to Claude Code. This includes permission modes, tool controls, MCP configuration, output formats, session resume, worktrees, agents, and structured output. gptCode consumes `--gpt-model`, `--clean`, `--no-gptcode-plugin`, and `--settings`; user settings are merged into a temporary file inside the isolated gptCode profile.
+All unrecognized options pass through to Claude Code. This includes permission modes, tool controls, MCP configuration, output formats, session resume, worktrees, agents, and structured output. gptCode consumes `--model`, `--gpt-model`, `--clean`, `--no-gptcode-plugin`, and `--settings`; family model names are normalized to their real GPT IDs, and user settings are merged into a temporary file inside the isolated gptCode profile.
 
 ### Model and effort controls
 
-Claude Code sees three compatible virtual families so its native model and effort UI remains available:
+Claude Code starts on the real GPT model ID and labels it truthfully (for example, `GPT-5.6 Sol via gptCode`). Three pinned gateway families remain available with GPT display names and explicitly declared effort/thinking capabilities:
 
 | Claude-facing family | Default GPT mapping | Default effort |
 | --- | --- | --- |
