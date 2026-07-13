@@ -16,9 +16,22 @@ const DEFAULTS = {
   },
   models: {
     default: { model: 'gpt-5.6-sol', effort: 'medium' },
+    picker: [
+      {
+        id: 'claude-gptcode-opus-4-7-sol',
+        displayName: 'GPT-5.6 Sol via gptCode',
+        model: 'gpt-5.6-sol',
+        effort: 'high',
+      },
+      {
+        id: 'claude-gptcode-sonnet-4-6-terra',
+        displayName: 'GPT-5.6 Terra via gptCode',
+        model: 'gpt-5.6-terra',
+        effort: 'medium',
+      },
+    ],
     families: {
       opus: { model: 'gpt-5.6-sol', effort: 'high' },
-      fable: { model: 'gpt-5.6-sol', effort: 'high' },
       sonnet: { model: 'gpt-5.6-terra', effort: 'medium' },
       haiku: { model: 'gpt-5.6-terra', effort: 'low' },
     },
@@ -95,5 +108,20 @@ function validateConfig(config, configPath) {
   }
   for (const [name, target] of Object.entries(config.models?.families ?? {})) {
     if (!target?.model || !target?.effort) throw new Error(`Invalid models.families.${name} in ${configPath}`);
+  }
+  if (!Array.isArray(config.models?.picker) || config.models.picker.length !== 2) {
+    throw new Error(`models.picker must contain exactly two GPT targets in ${configPath}`);
+  }
+  const pickerIds = new Set();
+  const pickerModels = new Set();
+  const validEfforts = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+  for (const entry of config.models.picker) {
+    if (!entry?.id?.startsWith('claude') || !entry.displayName || !entry.model || !validEfforts.has(entry.effort)) {
+      throw new Error(`Invalid models.picker entry in ${configPath}`);
+    }
+    if (pickerIds.has(entry.id)) throw new Error(`Duplicate models.picker id "${entry.id}" in ${configPath}`);
+    if (pickerModels.has(entry.model)) throw new Error(`Duplicate models.picker model "${entry.model}" in ${configPath}`);
+    pickerIds.add(entry.id);
+    pickerModels.add(entry.model);
   }
 }

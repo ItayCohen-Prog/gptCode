@@ -4,12 +4,22 @@
       "model": "gpt-5.6-sol",
       "effort": "medium"
     },
-    "families": {
-      "opus": {
+    "picker": [
+      {
+        "id": "claude-gptcode-opus-4-7-sol",
+        "displayName": "GPT-5.6 Sol via gptCode",
         "model": "gpt-5.6-sol",
         "effort": "high"
       },
-      "fable": {
+      {
+        "id": "claude-gptcode-sonnet-4-6-terra",
+        "displayName": "GPT-5.6 Terra via gptCode",
+        "model": "gpt-5.6-terra",
+        "effort": "medium"
+      }
+    ],
+    "families": {
+      "opus": {
         "model": "gpt-5.6-sol",
         "effort": "high"
       },

@@ -8,6 +8,9 @@ import { deepMerge } from '../src/config.mjs';
 const config = {
   models: {
     default: { model: 'gpt-default', effort: 'medium' },
+    picker: [
+      { id: 'claude-gptcode-sonnet-4-6-terra', model: 'gpt-balanced', effort: 'medium' },
+    ],
     families: { opus: { model: 'gpt-frontier', effort: 'high' } },
   },
   reasoning: {
@@ -92,6 +95,38 @@ test('bare Claude family aliases resolve before OpenAI o-series passthrough', ()
     assert.equal(body.model, 'gpt-frontier');
     assert.equal(resolved.effort, 'high');
   }
+});
+
+test('gateway picker IDs resolve to their exact GPT targets before family matching', () => {
+  const { body, resolved } = toOpenAIRequest({
+    model: 'claude-gptcode-sonnet-4-6-terra',
+    messages: [{ role: 'user', content: 'hello' }],
+  }, config);
+  assert.equal(body.model, 'gpt-balanced');
+  assert.equal(resolved.effort, 'medium');
+});
+
+test('system-role messages from Claude internal probes are folded into instructions', () => {
+  const { body } = toOpenAIRequest({
+    model: 'gpt-frontier',
+    system: 'top-level system',
+    messages: [
+      { role: 'user', content: 'hello' },
+      { role: 'system', content: [{ type: 'text', text: 'internal system note' }] },
+    ],
+  }, config);
+  assert.match(body.instructions, /top-level system/);
+  assert.match(body.instructions, /internal system note/);
+  assert.deepEqual(body.input.map((item) => item.role), ['user']);
+});
+
+test('Claude ultracode effort maps to GPT xhigh reasoning', () => {
+  const { resolved } = toOpenAIRequest({
+    model: 'gpt-frontier',
+    output_config: { effort: 'ultracode' },
+    messages: [{ role: 'user', content: 'hard task' }],
+  }, config);
+  assert.equal(resolved.effort, 'xhigh');
 });
 
 test('unsupported stop sequences fail instead of being silently dropped', () => {

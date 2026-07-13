@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { loadConfig } from '../src/config.mjs';
+
+test('native picker config requires exactly two distinct valid GPT targets', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gptcode-config-'));
+  const file = path.join(dir, 'config.json');
+  const previous = process.env.GPTCODE_CONFIG;
+  process.env.GPTCODE_CONFIG = file;
+  const valid = [
+    { id: 'claude-one', displayName: 'One', model: 'gpt-one', effort: 'high' },
+    { id: 'claude-two', displayName: 'Two', model: 'gpt-two', effort: 'medium' },
+  ];
+  try {
+    fs.writeFileSync(file, JSON.stringify({ models: { picker: valid } }));
+    assert.equal(loadConfig().models.picker.length, 2);
+
+    fs.writeFileSync(file, JSON.stringify({ models: { picker: valid.slice(0, 1) } }));
+    assert.throws(() => loadConfig(), /exactly two/);
+
+    fs.writeFileSync(file, JSON.stringify({ models: { picker: [valid[0], { ...valid[1], model: 'gpt-one' }] } }));
+    assert.throws(() => loadConfig(), /Duplicate models.picker model/);
+
+    fs.writeFileSync(file, JSON.stringify({ models: { picker: [valid[0], { ...valid[1], effort: 'impossible' }] } }));
+    assert.throws(() => loadConfig(), /Invalid models.picker entry/);
+  } finally {
+    if (previous === undefined) delete process.env.GPTCODE_CONFIG;
+    else process.env.GPTCODE_CONFIG = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

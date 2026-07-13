@@ -18,55 +18,20 @@ let shuttingDown = false;
 
 if (!TOKEN) throw new Error('GPTCODE_TOKEN is required; start the proxy through the gptcode launcher');
 
-const VALID_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
-
-// The five Codex-style reasoning levels the user picks from, mapped to the
-// OpenAI effort values gpt-5.6 accepts. Accepts spelling/spacing variants.
-const EFFORT_ALIASES = {
-  light: 'low',
-  low: 'low',
-  medium: 'medium',
-  med: 'medium',
-  high: 'high',
-  'extra high': 'xhigh',
-  'extra-high': 'xhigh',
-  extrahigh: 'xhigh',
-  xhigh: 'xhigh',
-  ultra: 'max',
-  max: 'max',
-  none: 'none',
-};
 // Canonical OpenAI value → Codex-style display label.
 const EFFORT_LABELS = { low: 'Light', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Ultra', none: 'None' };
-const EFFORT_LEVELS = ['Light', 'Medium', 'High', 'Extra High', 'Ultra'];
 
-// GPT models the ChatGPT-account codex backend actually accepts (probed).
-// These populate the /model picker via gateway model discovery.
-const GPT_MODELS = [
-  { id: 'gpt-5.6-sol', display_name: 'GPT-5.6 Sol — frontier reasoning' },
-  { id: 'gpt-5.6-terra', display_name: 'GPT-5.6 Terra — balanced' },
-];
+// GPT models the ChatGPT-account Codex backend actually accepts (probed).
+const GPT_MODELS = [...new Map(
+  config.models.picker.map((entry) => [entry.model, { id: entry.model, display_name: entry.displayName }]),
+).values()];
 
-const DISCOVERY_MODELS = [
-  { id: 'claude-opus-4-7', display_name: 'Opus (gptCode frontier)' },
-  { id: 'claude-sonnet-4-6', display_name: 'Sonnet (gptCode balanced)' },
-  { id: 'claude-haiku-4-5', display_name: 'Haiku (gptCode fast)' },
-];
+const DISCOVERY_MODELS = config.models.picker.map((entry) => ({
+  id: entry.id,
+  display_name: entry.displayName,
+}));
 
-// Session-wide runtime overrides, mutated by POST /control (the /effort and
-// /gptmodel slash commands). null means "no override — use whatever the
-// request itself resolved to" (native picker slider, @suffix, default).
-// When set, the override wins for the rest of the session.
-const runtime = {
-  effort: normalizeEffort(process.env.GPTCODE_EFFORT), // null unless env forces one
-  model: process.env.GPTCODE_MODEL || null,
-};
-
-function normalizeEffort(value) {
-  if (typeof value !== 'string') return null;
-  const v = value.trim().toLowerCase().replace(/\s+/g, ' ');
-  return EFFORT_ALIASES[v] ?? (VALID_EFFORTS.includes(v) ? v : null);
-}
+const INITIAL_MODEL = process.env.GPTCODE_INITIAL_MODEL || config.models.default.model;
 
 function effortLabel(canonical) {
   return canonical ? EFFORT_LABELS[canonical] ?? canonical : null;
@@ -78,22 +43,27 @@ function effortLabel(canonical) {
 const AUDIT = [];
 const AUDIT_MAX = 50;
 
-function recordAudit({ requested, sentModel, sentEffort, backend }) {
+function recordAudit({ requested, sentModel, sentEffort, backend, background = false }) {
   const backendEffort = backend?.reasoning?.effort ?? null;
   const entry = {
     at: new Date().toISOString(),
     requestedModel: requested,
+    sentModel,
+    sentEffort,
     sent: `${sentModel}@${sentEffort}`,
     backendModel: backend?.model ?? null,
     backendEffort,
     backendLevel: effortLabel(backendEffort), // Codex-style label (Ultra, etc.)
     backendMode: backend?.reasoning?.mode ?? null,
     backendReasoningTokens: backend?.usage?.output_tokens_details?.reasoning_tokens ?? null,
+    background,
   };
-  AUDIT.push(entry);
-  if (AUDIT.length > AUDIT_MAX) AUDIT.shift();
+  if (!background) {
+    AUDIT.push(entry);
+    if (AUDIT.length > AUDIT_MAX) AUDIT.shift();
+  }
   log(
-    `served: sent ${entry.sent} → backend confirmed ${entry.backendModel}@${entry.backendEffort}` +
+    `served${background ? ' [background]' : ''}: sent ${entry.sent} → backend confirmed ${entry.backendModel}@${entry.backendEffort}` +
       (entry.backendReasoningTokens != null ? ` (${entry.backendReasoningTokens} reasoning tokens)` : ''),
   );
   return entry;
@@ -240,6 +210,15 @@ async function handleMessages(req, res) {
   res.once('close', () => ACTIVE_CLIENTS.delete(client));
 
   const anthReq = await readBody(req);
+  if (DEBUG) {
+    log('request metadata:', JSON.stringify({
+      model: anthReq.model,
+      effort: anthReq.output_config?.effort ?? null,
+      thinking: anthReq.thinking?.type ?? null,
+      thinkingBudget: anthReq.thinking?.budget_tokens ?? null,
+      roles: anthReq.messages?.map((message) => message.role) ?? [],
+    }));
+  }
   let translated;
   try {
     translated = toOpenAIRequest(anthReq, config);
@@ -251,7 +230,8 @@ async function handleMessages(req, res) {
   // stamped `cc_is_subagent=true` in their system prompt by Claude Code.
   // Pin them to a fixed model+effort (default gpt-5.6-sol @ medium) so they
   // stay economical regardless of the main session's Ultracode-effort slider
-  // or /effort override. This is the highest-priority rule.
+  // while leaving the user's native model and effort menus authoritative for
+  // the main loop. This is the only intentional request-level override.
   const isSubagent = /(?:^|\n)x-anthropic-billing-header:[^\n]*\bcc_is_subagent=true(?:;|\s|$)/i.test(body.instructions || '');
   if (isSubagent && config.subagent?.force !== false) {
     body.model = config.subagent.model;
@@ -259,16 +239,6 @@ async function handleMessages(req, res) {
     resolved.model = config.subagent.model;
     resolved.effort = config.subagent.effort;
     resolved.subagent = true;
-  } else {
-    // /gptmodel and /effort session overrides apply to the main loop.
-    if (runtime.model) {
-      body.model = runtime.model;
-      resolved.model = runtime.model;
-    }
-    if (runtime.effort) {
-      body.reasoning.effort = runtime.effort;
-      resolved.effort = runtime.effort;
-    }
   }
   if (warnings.length && DEBUG) log('warnings:', [...new Set(warnings)].join('; '));
   if (process.env.GPTCODE_DUMP) {
@@ -307,6 +277,10 @@ async function handleMessages(req, res) {
     sentModel: body.model,
     sentEffort: body.reasoning.effort,
     backend: null,
+    background: resolved.subagent || [
+      `${config.models.families.sonnet.model}@${config.models.families.sonnet.effort}`,
+      `${config.models.families.haiku.model}@${config.models.families.haiku.effort}`,
+    ].includes(anthReq.model),
   };
 
   if (!clientWantsStream) {
@@ -436,53 +410,20 @@ function handleModels(res) {
   });
 }
 
-// Runtime control plane for the /effort and /gptmodel slash commands.
-async function handleControl(req, res) {
-  if (req.method === 'GET') {
-    return respondJson(res, controlState());
-  }
-  const body = await readBody(req);
-  const changes = [];
-  if (body.effort !== undefined) {
-    if (body.effort === null || body.effort === '' || body.effort === 'auto') {
-      runtime.effort = null; // clear override — request-level effort takes back over
-      changes.push('effort=auto');
-    } else {
-      const effort = normalizeEffort(body.effort);
-      if (!effort) {
-        return sendError(res, 400, `invalid reasoning level "${body.effort}" — use one of: ${EFFORT_LEVELS.join(', ')}, or "auto"`);
-      }
-      runtime.effort = effort;
-      changes.push(`effort=${effortLabel(effort)}`);
-    }
-  }
-  if (body.model !== undefined) {
-    if (body.model === null || body.model === '' || body.model === 'default') {
-      runtime.model = null;
-      changes.push('model=default');
-    } else {
-      const known = GPT_MODELS.find((m) => m.id === body.model);
-      if (!known) {
-        return sendError(res, 400, `unknown model "${body.model}" — choose from: ${GPT_MODELS.map((m) => m.id).join(', ')}`);
-      }
-      runtime.model = body.model;
-      changes.push(`model=${body.model}`);
-    }
-  }
-  if (changes.length) log(`control: ${changes.join(' ')}`);
-  respondJson(res, { ok: true, applied: changes, ...controlState() });
+// Read-only state used by the isolated status command and footer.
+function handleControl(req, res) {
+  if (req.method !== 'GET') return sendError(res, 405, 'gptCode model and effort are controlled by the native /model and /effort menus');
+  respondJson(res, controlState());
 }
 
 function controlState() {
+  const latest = AUDIT.at(-1);
+  const observedModel = latest?.backendModel ?? latest?.sentModel ?? INITIAL_MODEL;
+  const observedEffort = latest?.backendEffort ?? latest?.sentEffort ?? null;
   return {
-    reasoning: runtime.effort
-      ? effortLabel(runtime.effort)
-      : 'Auto (follows the /model slider; Medium by default)',
-    effort: runtime.effort ?? 'auto',
-    effortOverride: runtime.effort,
-    model: runtime.model ?? config.models.default.model,
-    modelOverride: runtime.model,
-    levels: EFFORT_LEVELS,
+    reasoning: observedEffort ? `${effortLabel(observedEffort)} (native /effort)` : 'Auto (follows native /effort)',
+    effort: observedEffort ?? 'auto',
+    model: observedModel,
     models: GPT_MODELS.map((m) => m.id),
   };
 }
@@ -522,7 +463,7 @@ export { server };
 server.listen(PORT, HOST, () => {
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : PORT;
-  log(`gptCode proxy listening on http://${HOST}:${port} (${config.models.default.model})`);
+  log(`gptCode proxy listening on http://${HOST}:${port} (${INITIAL_MODEL})`);
   log(`upstream auth: ${upstreamAuth.label}`);
   process.send?.({ type: 'gptcode-ready', port, nonce: READY_NONCE });
 });

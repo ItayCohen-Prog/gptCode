@@ -117,6 +117,8 @@ process.env.GPTCODE_PORT = '0';
 process.env.GPTCODE_TOKEN = 'test-proxy-token';
 process.env.GPTCODE_READY_NONCE = 'test-ready-nonce';
 process.env.GPTCODE_TEST_UPSTREAM_BASE_URL = `http://127.0.0.1:${mockPort}`;
+process.env.GPTCODE_MODEL = 'gpt-5.6-terra';
+process.env.GPTCODE_EFFORT = 'medium';
 const { server } = await import('../src/server.mjs');
 if (!server.listening) await new Promise((resolve) => server.once('listening', resolve));
 proxyPort = server.address().port;
@@ -215,7 +217,7 @@ test('non-streaming request translates both directions', async () => {
 
   // Upstream request shape
   assert.equal(lastUpstreamBody.model, 'gpt-5.6-sol');
-  assert.equal(lastUpstreamBody.reasoning.effort, 'high'); // opus family, no /control override
+  assert.equal(lastUpstreamBody.reasoning.effort, 'high');
   assert.equal(lastUpstreamBody.store, false);
   assert.deepEqual(lastUpstreamBody.include, ['reasoning.encrypted_content']);
   assert.equal(lastUpstreamBody.temperature, undefined);
@@ -330,100 +332,86 @@ test('multi-turn replay reconstructs reasoning + tool items upstream', async () 
   assert.equal(lastUpstreamBody.input[4].output, 'file contents');
 });
 
-test('GET /v1/models returns Claude-compatible virtual model aliases', async () => {
+test('GET /v1/models returns truthful GPT picker rows with Claude-compatible IDs', async () => {
   const res = await fetch(`${PROXY}/v1/models`, { headers: HEADERS });
   const { data } = await res.json();
   assert.deepEqual(
     data.map((m) => m.id),
-    ['claude-opus-4-7', 'claude-sonnet-4-6', 'claude-haiku-4-5'],
+    ['claude-gptcode-opus-4-7-sol', 'claude-gptcode-sonnet-4-6-terra'],
   );
   assert.ok(data.every((m) => m.type === 'model' && m.display_name));
 });
 
-test('/control effort + model overrides flow into the next request', async () => {
-  // Invalid effort is rejected.
-  const bad = await fetch(`${PROXY}/control`, {
+test('hidden background-model calls do not replace the user-turn status audit', async () => {
+  const before = await fetch(`${PROXY}/audit?n=50`, { headers: HEADERS }).then((res) => res.json());
+  await fetch(`${PROXY}/v1/messages`, {
     method: 'POST',
     headers: HEADERS,
-    body: JSON.stringify({ effort: 'ludicrous' }),
+    body: JSON.stringify({
+      model: 'gpt-5.6-terra@low',
+      max_tokens: 20,
+      messages: [{ role: 'user', content: 'background label' }],
+    }),
   });
-  assert.equal(bad.status, 400);
+  const after = await fetch(`${PROXY}/audit?n=50`, { headers: HEADERS }).then((res) => res.json());
+  assert.equal(after.entries.length, before.entries.length);
+});
 
-  // Set effort=high and model=terra.
-  const set = await fetch(`${PROXY}/control`, {
+test('/control is read-only and native model/effort selections stay authoritative', async () => {
+  const mutation = await fetch(`${PROXY}/control`, {
     method: 'POST',
     headers: HEADERS,
-    body: JSON.stringify({ effort: 'high', model: 'gpt-5.6-terra' }),
+    body: JSON.stringify({ effort: 'medium', model: 'gpt-5.6-terra' }),
   });
-  const state = await set.json();
-  assert.equal(state.effort, 'high');
-  assert.equal(state.reasoning, 'High'); // Codex-style label
-  assert.equal(state.model, 'gpt-5.6-terra');
+  assert.equal(mutation.status, 405);
 
-  // A plain (suffix-free) model — like the main loop — is overridden by both.
   await fetch(`${PROXY}/v1/messages`, {
     method: 'POST',
     headers: HEADERS,
     body: JSON.stringify({
       model: 'gpt-5.6-sol',
       max_tokens: 100,
-      messages: [{ role: 'user', content: 'hi' }],
+      output_config: { effort: 'xhigh' },
+      messages: [{ role: 'user', content: 'native selection' }],
     }),
   });
-  assert.equal(lastUpstreamBody.model, 'gpt-5.6-terra'); // runtime model wins
-  assert.equal(lastUpstreamBody.reasoning.effort, 'high'); // runtime effort wins
-
-  // Reset overrides so later tests see clean state.
-  const reset = await fetch(`${PROXY}/control`, {
-    method: 'POST',
-    headers: HEADERS,
-    body: JSON.stringify({ model: 'default', effort: 'medium' }),
-  });
-  assert.equal((await reset.json()).model, 'gpt-5.6-sol');
+  assert.equal(lastUpstreamBody.model, 'gpt-5.6-sol');
+  assert.equal(lastUpstreamBody.reasoning.effort, 'xhigh');
 });
 
 test('spawned subagents are pinned to gpt-5.6-sol @ medium regardless of session effort', async () => {
-  // Crank the session to Ultra + a different model, like a heavy main loop.
-  await fetch(`${PROXY}/control`, {
+  // Record a heavy Terra main turn first.
+  await fetch(`${PROXY}/v1/messages`, {
     method: 'POST',
     headers: HEADERS,
-    body: JSON.stringify({ effort: 'ultra', model: 'gpt-5.6-terra' }),
+    body: JSON.stringify({
+      model: 'gpt-5.6-terra',
+      max_tokens: 100,
+      output_config: { effort: 'max' },
+      system: 'You are Claude Code.',
+      messages: [{ role: 'user', content: 'main work' }],
+    }),
   });
+  assert.equal(lastUpstreamBody.model, 'gpt-5.6-terra');
+  assert.equal(lastUpstreamBody.reasoning.effort, 'max');
+  const before = await fetch(`${PROXY}/audit?n=50`, { headers: HEADERS }).then((res) => res.json());
 
   // A subagent request carries Claude Code's cc_is_subagent=true marker.
   await fetch(`${PROXY}/v1/messages`, {
     method: 'POST',
     headers: HEADERS,
     body: JSON.stringify({
-      model: 'gpt-5.6-sol',
+      model: 'gpt-5.6-terra',
       max_tokens: 100,
+      output_config: { effort: 'max' },
       system: 'x-anthropic-billing-header: cc_is_subagent=true;\nYou are an agent for Claude Code.',
       messages: [{ role: 'user', content: 'do subagent work' }],
     }),
   });
   assert.equal(lastUpstreamBody.model, 'gpt-5.6-sol'); // pinned model, NOT terra
   assert.equal(lastUpstreamBody.reasoning.effort, 'medium'); // pinned medium, NOT max
-
-  // A normal main-loop request (no marker) still follows the session overrides.
-  await fetch(`${PROXY}/v1/messages`, {
-    method: 'POST',
-    headers: HEADERS,
-    body: JSON.stringify({
-      model: 'gpt-5.6-sol',
-      max_tokens: 100,
-      system: 'You are Claude Code.',
-      messages: [{ role: 'user', content: 'main work' }],
-    }),
-  });
-  assert.equal(lastUpstreamBody.model, 'gpt-5.6-terra'); // session model
-  assert.equal(lastUpstreamBody.reasoning.effort, 'max'); // session Ultra
-
-  // Reset.
-  await fetch(`${PROXY}/control`, {
-    method: 'POST',
-    headers: HEADERS,
-    body: JSON.stringify({ model: 'default', effort: 'auto' }),
-  });
+  const after = await fetch(`${PROXY}/audit?n=50`, { headers: HEADERS }).then((res) => res.json());
+  assert.deepEqual(after.entries, before.entries); // subagent does not replace main-turn status
 });
 
 test('marker-like main prompt text does not trigger subagent pinning', async () => {
@@ -442,33 +430,7 @@ test('marker-like main prompt text does not trigger subagent pinning', async () 
   assert.equal(lastUpstreamBody.model, 'gpt-5.6-terra');
 });
 
-test('Codex-style reasoning levels map to OpenAI effort values', async () => {
-  const cases = [
-    ['Light', 'low'],
-    ['medium', 'medium'],
-    ['High', 'high'],
-    ['Extra High', 'xhigh'],
-    ['extra-high', 'xhigh'],
-    ['Ultra', 'max'],
-  ];
-  for (const [level, expected] of cases) {
-    const res = await fetch(`${PROXY}/control`, {
-      method: 'POST',
-      headers: HEADERS,
-      body: JSON.stringify({ effort: level }),
-    });
-    assert.equal((await res.json()).effort, expected, `${level} → ${expected}`);
-  }
-  // Reset.
-  await fetch(`${PROXY}/control`, { method: 'POST', headers: HEADERS, body: JSON.stringify({ effort: 'auto' }) });
-});
-
 test('native picker effort slider (output_config.effort) is honored', async () => {
-  await fetch(`${PROXY}/control`, {
-    method: 'POST',
-    headers: HEADERS,
-    body: JSON.stringify({ effort: null }), // clear override so the slider wins
-  });
   await fetch(`${PROXY}/v1/messages`, {
     method: 'POST',
     headers: HEADERS,
@@ -480,6 +442,9 @@ test('native picker effort slider (output_config.effort) is honored', async () =
     }),
   });
   assert.equal(lastUpstreamBody.reasoning.effort, 'xhigh');
+  const observed = await fetch(`${PROXY}/control`, { headers: HEADERS }).then((res) => res.json());
+  assert.equal(observed.model, 'gpt-5.6-terra');
+  assert.equal(observed.reasoning, 'Extra High (native /effort)');
 });
 
 test('count_tokens estimates', async () => {

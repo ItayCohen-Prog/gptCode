@@ -1,6 +1,6 @@
 ---
 name: gpt-status
-description: Show the active gptCode model, reasoning effort, and backend-confirmed latest turn
+description: Show the initial or latest backend-observed gptCode model, reasoning effort, and latest main turn
 disable-model-invocation: true
 allowed-tools: Bash(node *)
 ---

@@ -24,7 +24,7 @@ ChatGPT Codex backend  ◄── short-lived access token owned by Codex CLI
 ## Requirements
 
 - Node.js 20 or newer.
-- Claude Code CLI installed and available as `claude`.
+- Claude Code CLI 2.1.203 or newer installed and available as `claude` (required for the native model/effort menus used by gptCode).
 - Codex CLI installed and available as `codex`.
 - A ChatGPT login in Codex: run `codex login`, then confirm with `codex login status`.
 - Codex file-based credential storage. If you explicitly changed `cli_auth_credentials_store` to `keyring`, gptCode cannot read the resulting short-lived access token.
@@ -62,7 +62,7 @@ gptcode                                      # interactive session
 gptcode -p "Explain this repository"        # Claude Code print mode
 gptcode --effort xhigh                       # native Claude effort control
 gptcode --model sonnet                       # balanced family mapping
-gptcode --gpt-model gpt-5.6-terra            # direct upstream override
+gptcode --gpt-model gpt-5.6-terra            # direct GPT starting selection
 gptcode --clean                              # ignore project/local settings
 gptcode doctor                               # prerequisites and auth check
 ```
@@ -71,22 +71,21 @@ All unrecognized options pass through to Claude Code. This includes permission m
 
 ### Model and effort controls
 
-Claude Code starts on the real GPT model ID and labels it truthfully (for example, `GPT-5.6 Sol via gptCode`). Three pinned gateway families remain available with GPT display names and explicitly declared effort/thinking capabilities:
+Claude Code starts on the real GPT model ID and labels it truthfully (for example, `gpt-5.6-sol`). Its built-in `/model` picker exposes the two GPT targets using a custom row for the selected model and a dynamically renamed, GPT-backed row for the other:
 
-| Claude-facing family | Default GPT mapping | Default effort |
-| --- | --- | --- |
-| Opus | `gpt-5.6-sol` | high |
-| Sonnet | `gpt-5.6-terra` | medium |
-| Haiku | `gpt-5.6-terra` | low |
+| Picker label | GPT target |
+| --- | --- |
+| GPT-5.6 Sol via gptCode | `gpt-5.6-sol` |
+| GPT-5.6 Terra via gptCode | `gpt-5.6-terra` |
 
-Use Claude's native `/model`, `/effort`, `--model`, and `--effort` controls for normal work. The family name is only the harness-facing compatibility alias; the gptCode status line shows the upstream GPT model actually sent.
+Use Claude's native `/model`, `/effort`, `--model`, and `--effort` controls for normal work. The built-in effort slider exposes low, medium, high, xhigh, max, and Ultracode; Ultracode uses GPT xhigh reasoning with Claude Code's workflow preset. The gptCode status line shows the upstream GPT model and effort actually sent.
 
-The bundled session-only plugin adds these commands:
+Press `Enter` in `/model` to save the choice inside gptCode's isolated Claude profile, or `s` for the current session only. The saved choice is honored on the next `gptcode` launch and never changes normal Claude Code's settings. `fable` is an internal compatibility row used to render the alternate GPT option; do not pass it on the command line.
+
+The bundled session-only plugin adds one backend verification command:
 
 ```text
 /gptcode:gpt-status
-/gptcode:gpt-effort high
-/gptcode:gpt-model gpt-5.6-terra
 ```
 
 The plugin is loaded with `--plugin-dir` only inside gptCode. It is never installed into normal Claude Code. Use `--no-gptcode-plugin` to disable it for a run.
@@ -123,6 +122,7 @@ Claude isolation is a release invariant, not a convention. Codex OAuth ownership
 | Surface | Normal CLI | gptCode |
 | --- | --- | --- |
 | Claude user state | `~/.claude` | `~/.gptcode/claude` via `CLAUDE_CONFIG_DIR` |
+| Native picker alias state | none | `~/.gptcode/picker-state.json`, used only to restore the stable GPT target Claude saved as `fable` |
 | Claude session history | normal Claude profile | isolated gptCode profile |
 | Claude plugins/skills/hooks | normal Claude profile | isolated profile plus bundled session plugin |
 | Provider environment | caller's normal environment | protected loopback routing; provider credentials and proxy variables stripped from child |
@@ -156,6 +156,7 @@ Important fields:
 - `subagent`: fixed model/effort for Claude Code subagents; set `force: false` to inherit the session.
 - `systemPreamble`: short identity/adapter preamble; set `null` or an empty string to disable.
 - `launcher.statusLine`: enable the backend-aware gptCode footer.
+- `models.picker`: exactly two distinct GPT display names and upstream targets used by the native `/model` menu. Its effort values are validated fallbacks for direct model-ID requests; the native `/effort` selection wins during interactive use.
 - `launcher.enableToolSearch`: preserve Claude MCP tool search when using a third-party base URL.
 - `launcher.env`: additional child-only environment values. Provider routing and credential variables are reserved and cannot be overridden here.
 
@@ -168,8 +169,6 @@ Supported environment variables:
 | `GPTCODE_CODEX_HOME` | Use a separate Codex OAuth profile |
 | `GPTCODE_CLAUDE_BIN` | Override the Claude executable |
 | `GPTCODE_CODEX_BIN` | Override the Codex executable |
-| `GPTCODE_MODEL` | Set an upstream model override |
-| `GPTCODE_EFFORT` | Set an upstream effort override |
 | `GPTCODE_LOG=debug` | Show proxy diagnostics |
 | `GPTCODE_DUMP=<dir>` | Write translated requests for debugging; sensitive |
 

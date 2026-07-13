@@ -2,6 +2,27 @@
 
 All notable changes to this project are documented here. The format follows Keep a Changelog and releases use Semantic Versioning.
 
+## [1.0.2] - 2026-07-13
+
+### Added
+
+- GPT-5.6 Sol and Terra choices in Claude Code's built-in `/model` picker.
+- Native `/effort` support for low, medium, high, xhigh, max, and Ultracode.
+
+### Changed
+
+- Removed the redundant proxy-only model and effort plugin commands; the built-in menus are now the single source of truth.
+- Hidden background-model calls no longer replace the user-turn model/effort shown by the gptCode status line.
+- `gptcode doctor` and normal launches now enforce Claude Code 2.1.203 or newer for the required native-menu features.
+
+### Fixed
+
+- Claude internal system-role probes are folded into upstream instructions instead of failing translation.
+- Ultracode maps to GPT xhigh reasoning while retaining Claude Code's workflow preset.
+- Native model and effort choices can no longer be silently replaced by proxy environment overrides.
+- Subagent calls no longer replace the main-turn footer, and the footer follows a newly selected model or effort immediately.
+- Model choices saved from `/model` are honored on the next isolated gptCode launch.
+
 ## [1.0.1] - 2026-07-13
 
 ### Fixed

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { resolveStatusState } from './status-state.mjs';
+
 // gptCode branded status line. Claude Code pipes a JSON blob on stdin and
 // renders this script's stdout as the status row. We show on-brand text with
 // the current model, reasoning level, and the real ChatGPT OAuth upstream — passed in via GPTCODE_STATUS_AUTH by the
@@ -55,20 +57,13 @@ function shorten(dir) {
 
 const input = await readStdin();
 const state = await proxyState();
-
-const model =
-  state?.latest?.backendModel ||
-  state?.latest?.sent?.split('@')[0] ||
-  state?.control?.modelOverride ||
-  input.model?.id ||
-  input.model?.display_name ||
-  'gpt-5.6-sol';
-const effortRaw =
-  state?.latest?.backendEffort ||
-  state?.latest?.sent?.split('@')[1] ||
-  state?.control?.effortOverride ||
-  input.effort?.level ||
-  null;
+const aliases = {
+  fable: process.env.ANTHROPIC_DEFAULT_FABLE_MODEL,
+  opus: process.env.ANTHROPIC_DEFAULT_OPUS_MODEL?.split('@')[0],
+  sonnet: process.env.ANTHROPIC_DEFAULT_SONNET_MODEL?.split('@')[0],
+  haiku: process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL?.split('@')[0],
+};
+const { model, effort: effortRaw } = resolveStatusState(input, state, aliases);
 const effortLabel = effortRaw ? EFFORT_LABELS[effortRaw] ?? effortRaw : 'Auto';
 const auth = process.env.GPTCODE_STATUS_AUTH || 'ChatGPT';
 const dir = shorten(input.workspace?.current_dir || input.cwd || '');

@@ -5,6 +5,7 @@ import { packSignature, unpackSignature, resolveModel, effortForBudget } from '.
 export function toOpenAIRequest(req, config) {
   const warnings = [];
   const { model, effort: baseEffort, explicitEffort } = resolveModel(req.model, config);
+  const { conversationMessages, messageSystem } = splitSystemMessages(req.messages);
 
   // Effort precedence (lowest→highest): family default < thinking-budget
   // mapping < the picker's native effort slider (output_config.effort) <
@@ -21,8 +22,8 @@ export function toOpenAIRequest(req, config) {
 
   const body = {
     model,
-    instructions: buildInstructions(req.system, config),
-    input: buildInput(req.messages, warnings),
+    instructions: buildInstructions(req.system, config, messageSystem),
+    input: buildInput(conversationMessages, warnings),
     max_output_tokens: Math.min(req.max_tokens ?? 32000, 128000),
     reasoning: { effort },
     store: false,
@@ -77,7 +78,7 @@ export function toOpenAIRequest(req, config) {
 
 const EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
 const EFFORT_ALIASES = {
-  light: 'low', 'extra high': 'xhigh', 'extra-high': 'xhigh', extrahigh: 'xhigh', ultra: 'max',
+  light: 'low', 'extra high': 'xhigh', 'extra-high': 'xhigh', extrahigh: 'xhigh', ultra: 'max', ultracode: 'xhigh',
 };
 function normalizeEffort(value) {
   if (typeof value !== 'string') return null;
@@ -85,7 +86,7 @@ function normalizeEffort(value) {
   return EFFORT_ALIASES[v] ?? (EFFORTS.has(v) ? v : null);
 }
 
-function buildInstructions(system, config) {
+function buildInstructions(system, config, messageSystem = []) {
   const parts = [];
   if (config.systemPreamble) parts.push(config.systemPreamble);
   if (typeof system === 'string') parts.push(system);
@@ -95,7 +96,25 @@ function buildInstructions(system, config) {
       parts.push(block.text);
     }
   }
+  parts.push(...messageSystem);
   return parts.join('\n\n') || undefined;
+}
+
+function splitSystemMessages(messages) {
+  const conversationMessages = [];
+  const messageSystem = [];
+  for (const message of messages ?? []) {
+    if (message.role !== 'system') {
+      conversationMessages.push(message);
+      continue;
+    }
+    const blocks = normalizeContent(message.content);
+    for (const block of blocks) {
+      if (block.type !== 'text') throw new Error(`unsupported system message block: ${block.type ?? 'unknown'}`);
+      messageSystem.push(block.text);
+    }
+  }
+  return { conversationMessages, messageSystem };
 }
 
 function buildInput(messages, warnings) {
