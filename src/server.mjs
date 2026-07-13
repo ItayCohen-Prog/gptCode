@@ -41,9 +41,10 @@ function effortLabel(canonical) {
 // and what the OpenAI backend echoed back in its response object (the
 // authoritative model + reasoning.effort that actually served the turn).
 const AUDIT = [];
+const SUBAGENT_AUDIT = [];
 const AUDIT_MAX = 50;
 
-function recordAudit({ requested, sentModel, sentEffort, backend, background = false }) {
+function recordAudit({ requested, sentModel, sentEffort, backend, background = false, subagent = false }) {
   const backendEffort = backend?.reasoning?.effort ?? null;
   const entry = {
     at: new Date().toISOString(),
@@ -57,8 +58,12 @@ function recordAudit({ requested, sentModel, sentEffort, backend, background = f
     backendMode: backend?.reasoning?.mode ?? null,
     backendReasoningTokens: backend?.usage?.output_tokens_details?.reasoning_tokens ?? null,
     background,
+    subagent,
   };
-  if (!background) {
+  if (subagent) {
+    SUBAGENT_AUDIT.push(entry);
+    if (SUBAGENT_AUDIT.length > AUDIT_MAX) SUBAGENT_AUDIT.shift();
+  } else if (!background) {
     AUDIT.push(entry);
     if (AUDIT.length > AUDIT_MAX) AUDIT.shift();
   }
@@ -228,17 +233,33 @@ async function handleMessages(req, res) {
   const { body, warnings, resolved } = translated;
   // Spawned subagents (Task tool, and the agents a Workflow fans out) are
   // stamped `cc_is_subagent=true` in their system prompt by Claude Code.
-  // Pin them to a fixed model+effort (default gpt-5.6-sol @ medium) so they
-  // stay economical regardless of the main session's Ultracode-effort slider
-  // while leaving the user's native model and effort menus authoritative for
-  // the main loop. This is the only intentional request-level override.
+  // Default behavior preserves Claude's native inheritance and per-agent
+  // choices. An explicit subagent.force:true config is the only worker-level
+  // request override.
   const isSubagent = /(?:^|\n)x-anthropic-billing-header:[^\n]*\bcc_is_subagent=true(?:;|\s|$)/i.test(body.instructions || '');
+  const internalBackgroundEfforts = new Map([
+    [`${config.models.families.sonnet.model}@${config.models.families.sonnet.effort}`, config.models.families.sonnet.effort],
+    [`${config.models.families.haiku.model}@${config.models.families.haiku.effort}`, config.models.families.haiku.effort],
+  ]);
+  const internalBackgroundEffort = !isSubagent ? internalBackgroundEfforts.get(anthReq.model) : null;
+  const latestUser = [...body.input].reverse().find((item) => item?.role === 'user');
+  const latestUserText = (latestUser?.content || [])
+    .filter((part) => part?.type === 'input_text')
+    .map((part) => part.text)
+    .join('\n');
+  const isStatusCommand = !isSubagent &&
+    /Run this command exactly once:/i.test(latestUserText) &&
+    /scripts[\\/]control\.mjs.{0,20}\bstatus\b/i.test(latestUserText);
+  resolved.subagent = isSubagent;
   if (isSubagent && config.subagent?.force !== false) {
     body.model = config.subagent.model;
     body.reasoning.effort = config.subagent.effort;
     resolved.model = config.subagent.model;
     resolved.effort = config.subagent.effort;
-    resolved.subagent = true;
+  }
+  if (internalBackgroundEffort) {
+    body.reasoning.effort = internalBackgroundEffort;
+    resolved.effort = internalBackgroundEffort;
   }
   if (warnings.length && DEBUG) log('warnings:', [...new Set(warnings)].join('; '));
   if (process.env.GPTCODE_DUMP) {
@@ -277,10 +298,11 @@ async function handleMessages(req, res) {
     sentModel: body.model,
     sentEffort: body.reasoning.effort,
     backend: null,
-    background: resolved.subagent || [
-      `${config.models.families.sonnet.model}@${config.models.families.sonnet.effort}`,
-      `${config.models.families.haiku.model}@${config.models.families.haiku.effort}`,
-    ].includes(anthReq.model),
+    // Claude's own low-cost label/accounting probes use the effort-qualified
+    // family aliases exported by the launcher. Direct CLI suffixes are
+    // normalized at the launcher boundary, so these exact IDs are internal.
+    background: resolved.subagent || Boolean(internalBackgroundEffort) || isStatusCommand,
+    subagent: resolved.subagent,
   };
 
   if (!clientWantsStream) {
@@ -418,6 +440,7 @@ function handleControl(req, res) {
 
 function controlState() {
   const latest = AUDIT.at(-1);
+  const latestSubagent = SUBAGENT_AUDIT.at(-1);
   const observedModel = latest?.backendModel ?? latest?.sentModel ?? INITIAL_MODEL;
   const observedEffort = latest?.backendEffort ?? latest?.sentEffort ?? null;
   return {
@@ -425,6 +448,8 @@ function controlState() {
     effort: observedEffort ?? 'auto',
     model: observedModel,
     models: GPT_MODELS.map((m) => m.id),
+    latestSubagent,
+    subagentPolicy: config.subagent.force ? 'fixed' : 'inherit',
   };
 }
 
@@ -448,7 +473,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/audit') {
       const n = Math.min(Number(url.searchParams.get('n')) || 10, AUDIT_MAX);
-      return respondJson(res, { entries: AUDIT.slice(-n) });
+      return respondJson(res, { entries: AUDIT.slice(-n), subagents: SUBAGENT_AUDIT.slice(-n) });
     }
     return sendError(res, 404, `no route: ${req.method} ${url.pathname}`);
   } catch (err) {

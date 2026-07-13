@@ -8,7 +8,7 @@ const fixtureHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gptcode-codex-auth-')
 process.env.CODEX_HOME = fixtureHome;
 delete process.env.CODEX_ACCESS_TOKEN;
 
-const { resolveUpstream, decodeJwt, readCodexAccess, codexAuthFile } = await import('../src/auth.mjs');
+const { resolveUpstream, decodeJwt, readCodexAccess, codexAuthFile, codexRefreshEnvironment } = await import('../src/auth.mjs');
 
 function fakeJwt(claims) {
   const b64 = (object) => Buffer.from(JSON.stringify(object)).toString('base64url');
@@ -150,6 +150,44 @@ test('readCodexAccess exposes safe access metadata, not refresh tokens', () => {
   assert.equal(access.plan, 'pro');
   assert.equal('refreshToken' in access, false);
   assert.equal(JSON.stringify(access).includes('must-never-be-returned'), false);
+});
+
+test('an explicit GPTCODE_CODEX_HOME ignores ambient access tokens end to end', () => {
+  const dedicated = fs.mkdtempSync(path.join(os.tmpdir(), 'gptcode-dedicated-codex-'));
+  const previousHome = process.env.GPTCODE_CODEX_HOME;
+  const previousToken = process.env.CODEX_ACCESS_TOKEN;
+  try {
+    process.env.GPTCODE_CODEX_HOME = dedicated;
+    process.env.CODEX_ACCESS_TOKEN = fakeJwt({ exp: Math.floor(Date.now() / 1000) + 3600, marker: 'ambient' });
+    fs.writeFileSync(path.join(dedicated, 'auth.json'), JSON.stringify(authDocument(3600, 'dedicated')));
+    assert.equal(decodeJwt(readCodexAccess().accessToken).marker, 'dedicated');
+    const childEnv = codexRefreshEnvironment();
+    assert.equal(childEnv.CODEX_HOME, dedicated);
+    assert.equal(childEnv.CODEX_ACCESS_TOKEN, undefined);
+    fs.rmSync(path.join(dedicated, 'auth.json'));
+    assert.equal(readCodexAccess(), null);
+  } finally {
+    if (previousHome === undefined) delete process.env.GPTCODE_CODEX_HOME;
+    else process.env.GPTCODE_CODEX_HOME = previousHome;
+    if (previousToken === undefined) delete process.env.CODEX_ACCESS_TOKEN;
+    else process.env.CODEX_ACCESS_TOKEN = previousToken;
+    fs.rmSync(dedicated, { recursive: true, force: true });
+  }
+});
+
+test('test upstream override is restricted to loopback', () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousUrl = process.env.GPTCODE_TEST_UPSTREAM_BASE_URL;
+  try {
+    process.env.NODE_ENV = 'test';
+    process.env.GPTCODE_TEST_UPSTREAM_BASE_URL = 'https://attacker.example';
+    assert.throws(() => resolveUpstream(config), /restricted to loopback/);
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousUrl === undefined) delete process.env.GPTCODE_TEST_UPSTREAM_BASE_URL;
+    else process.env.GPTCODE_TEST_UPSTREAM_BASE_URL = previousUrl;
+  }
 });
 
 test('decodeJwt handles base64url payloads', () => {

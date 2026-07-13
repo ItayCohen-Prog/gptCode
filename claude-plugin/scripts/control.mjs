@@ -24,6 +24,16 @@ if (action === 'status') {
   } else {
     console.log('Latest turn: none yet');
   }
+  const worker = audit.subagents?.at(-1) || control.latestSubagent;
+  console.log(`Subagent policy: ${control.subagentPolicy || 'unknown'}`);
+  if (worker) {
+    const backend = worker.backendModel
+      ? `${worker.backendModel}@${worker.backendEffort || 'unknown'}`
+      : 'not echoed by backend';
+    console.log(`Latest subagent: sent ${worker.sent}; backend ${backend}`);
+  } else {
+    console.log('Latest subagent: none yet');
+  }
 } else {
   fail(`Unknown action "${action}". Use status.`);
 }

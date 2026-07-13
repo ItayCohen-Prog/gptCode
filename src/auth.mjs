@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 
 const CHATGPT_CODEX_BASE = 'https://chatgpt.com/backend-api/codex';
-const USER_AGENT = 'gptcode/1.0.2 (Codex OAuth broker)';
+const USER_AGENT = 'gptcode/1.0.3 (Codex OAuth broker)';
 const REFRESH_SKEW_SECONDS = 300;
 
 export function codexHome() {
@@ -29,7 +29,9 @@ export function decodeJwt(token) {
 // gptCode deliberately never accesses, returns, uses, refreshes, or writes the
 // refresh-token field. Codex remains the sole owner of that lifecycle.
 export function readCodexAccess() {
-  const envToken = process.env.CODEX_ACCESS_TOKEN;
+  // An explicitly dedicated profile is a hard boundary: never let an ambient
+  // token from the caller's normal Codex session jump across it.
+  const envToken = process.env.GPTCODE_CODEX_HOME ? null : process.env.CODEX_ACCESS_TOKEN;
   if (envToken) {
     const claims = decodeJwt(envToken);
     return {
@@ -63,17 +65,13 @@ export function readCodexAccess() {
   };
 }
 
-export function resolveUpstream(config, { refresh = refreshViaCodex, fetchImpl = fetch } = {}) {
+export function resolveUpstream(config, { refresh = refreshViaCodex, fetchImpl = fetch, baseUrl = safeTestBaseUrl() ?? CHATGPT_CODEX_BASE } = {}) {
   const initial = readCodexAccess();
   if (!initial) {
     throw new Error("Codex OAuth is not available. Run 'codex login' first; gptCode does not use API keys.");
   }
 
   const sessionId = crypto.randomUUID();
-  const baseUrl =
-    process.env.NODE_ENV === 'test' && process.env.GPTCODE_TEST_UPSTREAM_BASE_URL
-      ? process.env.GPTCODE_TEST_UPSTREAM_BASE_URL
-      : CHATGPT_CODEX_BASE;
   let refreshing = null;
 
   async function currentAccess(force = false) {
@@ -159,8 +157,9 @@ export function resolveUpstream(config, { refresh = refreshViaCodex, fetchImpl =
 export function refreshViaCodex({ timeoutMs = 20_000 } = {}) {
   return new Promise((resolve, reject) => {
     const command = process.env.GPTCODE_CODEX_BIN || 'codex';
+    const childEnv = codexRefreshEnvironment();
     const child = spawn(command, ['app-server', '--stdio'], {
-      env: { ...process.env, CODEX_HOME: codexHome() },
+      env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       shell: process.platform === 'win32',
@@ -208,7 +207,7 @@ export function refreshViaCodex({ timeoutMs = 20_000 } = {}) {
         method: 'initialize',
         id: 1,
         params: {
-          clientInfo: { name: 'gptcode', title: 'gptCode OAuth Broker', version: '1.0.2' },
+          clientInfo: { name: 'gptcode', title: 'gptCode OAuth Broker', version: '1.0.3' },
           capabilities: { optOutNotificationMethods: ['account/updated'] },
         },
       });
@@ -232,4 +231,25 @@ export function refreshViaCodex({ timeoutMs = 20_000 } = {}) {
       }
     });
   });
+}
+
+export function codexRefreshEnvironment() {
+  const childEnv = { ...process.env, CODEX_HOME: codexHome() };
+  if (process.env.GPTCODE_CODEX_HOME) delete childEnv.CODEX_ACCESS_TOKEN;
+  return childEnv;
+}
+
+function safeTestBaseUrl() {
+  const candidate = process.env.NODE_ENV === 'test' ? process.env.GPTCODE_TEST_UPSTREAM_BASE_URL : null;
+  if (!candidate) return null;
+  let url;
+  try {
+    url = new URL(candidate);
+  } catch {
+    throw new Error('GPTCODE_TEST_UPSTREAM_BASE_URL must be a valid loopback URL');
+  }
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
+    throw new Error('GPTCODE_TEST_UPSTREAM_BASE_URL is restricted to loopback hosts');
+  }
+  return url.toString().replace(/\/$/, '');
 }

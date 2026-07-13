@@ -32,3 +32,24 @@ test('native picker config requires exactly two distinct valid GPT targets', () 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('subagent policy is strictly validated', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gptcode-subagent-config-'));
+  const file = path.join(dir, 'config.json');
+  const previous = process.env.GPTCODE_CONFIG;
+  process.env.GPTCODE_CONFIG = file;
+  try {
+    fs.writeFileSync(file, JSON.stringify({ subagent: { force: 'false' } }));
+    assert.throws(() => loadConfig(), /subagent.force/);
+    fs.writeFileSync(file, JSON.stringify({ subagent: { effort: 'impossible' } }));
+    assert.throws(() => loadConfig(), /subagent.effort/);
+    fs.writeFileSync(file, JSON.stringify({ subagent: { model: '' } }));
+    assert.throws(() => loadConfig(), /subagent.model/);
+    fs.writeFileSync(file, JSON.stringify({ subagent: { force: false } }));
+    assert.equal(loadConfig().subagent.force, false);
+  } finally {
+    if (previous === undefined) delete process.env.GPTCODE_CONFIG;
+    else process.env.GPTCODE_CONFIG = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented here. The format follows Keep a Changelog and releases use Semantic Versioning.
 
+## [1.0.3] - 2026-07-13
+
+### Changed
+
+- Built-in Claude Code Agent and Workflow workers now inherit the currently selected GPT model and effort by default; fixed worker pinning remains an explicit `subagent.force: true` option.
+- `/gptcode:gpt-status` now reports the latest backend-confirmed worker route separately from the latest main turn.
+- Detached Agent View/background modes are rejected until a worker-safe persistent proxy is available.
+
+### Fixed
+
+- `subagent.force: false` no longer exports Claude's highest-priority worker-model override.
+- Native per-agent effort choices override gptCode's internal family alias suffixes, while internal low-cost probes remain isolated from the main footer.
+- `--model haiku`, `sonnet`, and `opus` retain their configured family effort; direct `model@effort` input is normalized truthfully.
+- Resumed sessions keep their saved model unless the launch explicitly supplies `--model` or `--gpt-model`, including legacy transcripts that stored Claude compatibility-family IDs.
+- Ambient Claude worker/effort/thinking variables can no longer silently override gptCode's native menus.
+- A dedicated `GPTCODE_CODEX_HOME` ignores ambient Codex access tokens in both reads and refresh children.
+- The packaged test-only upstream override is restricted to loopback hosts.
+- Shared Claude installation commands are blocked, subcommand help is no longer swallowed, `--port=...` is accepted, stale runtime settings are scavenged, and proxy startup errors fail immediately.
+- Deferred `tool_reference` results produced by built-in Workflow/ToolSearch loops now translate as valid paired tool outputs instead of aborting the workflow.
+
 ## [1.0.2] - 2026-07-13
 
 ### Added

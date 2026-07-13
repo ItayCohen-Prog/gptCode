@@ -342,7 +342,7 @@ test('GET /v1/models returns truthful GPT picker rows with Claude-compatible IDs
   assert.ok(data.every((m) => m.type === 'model' && m.display_name));
 });
 
-test('hidden background-model calls do not replace the user-turn status audit', async () => {
+test('internal effort-qualified background probes do not replace the main-turn status audit', async () => {
   const before = await fetch(`${PROXY}/audit?n=50`, { headers: HEADERS }).then((res) => res.json());
   await fetch(`${PROXY}/v1/messages`, {
     method: 'POST',
@@ -350,10 +350,12 @@ test('hidden background-model calls do not replace the user-turn status audit', 
     body: JSON.stringify({
       model: 'gpt-5.6-terra@low',
       max_tokens: 20,
+      output_config: { effort: 'high' },
       messages: [{ role: 'user', content: 'background label' }],
     }),
   });
   const after = await fetch(`${PROXY}/audit?n=50`, { headers: HEADERS }).then((res) => res.json());
+  assert.equal(lastUpstreamBody.reasoning.effort, 'low');
   assert.equal(after.entries.length, before.entries.length);
 });
 
@@ -379,7 +381,38 @@ test('/control is read-only and native model/effort selections stay authoritativ
   assert.equal(lastUpstreamBody.reasoning.effort, 'xhigh');
 });
 
-test('spawned subagents are pinned to gpt-5.6-sol @ medium regardless of session effort', async () => {
+test('the gpt-status skill does not replace the prior user-work audit entry', async () => {
+  const before = await fetch(`${PROXY}/audit?n=50`, { headers: HEADERS }).then((res) => res.json());
+  await fetch(`${PROXY}/v1/messages`, {
+    method: 'POST',
+    headers: HEADERS,
+    body: JSON.stringify({
+      model: 'gpt-5.6-sol',
+      max_tokens: 100,
+      messages: [{ role: 'user', content: 'Run this command exactly once:\nnode "C:/plugin/scripts/control.mjs" status' }],
+    }),
+  });
+  const after = await fetch(`${PROXY}/audit?n=50`, { headers: HEADERS }).then((res) => res.json());
+  assert.deepEqual(after.entries, before.entries);
+
+  await fetch(`${PROXY}/v1/messages`, {
+    method: 'POST',
+    headers: HEADERS,
+    body: JSON.stringify({
+      model: 'gpt-5.6-sol',
+      max_tokens: 100,
+      messages: [
+        { role: 'user', content: 'Run this command exactly once:\nnode "C:/plugin/scripts/control.mjs" status' },
+        { role: 'assistant', content: 'Done.' },
+        { role: 'user', content: 'Now do normal work.' },
+      ],
+    }),
+  });
+  const normal = await fetch(`${PROXY}/audit?n=50`, { headers: HEADERS }).then((res) => res.json());
+  assert.equal(normal.entries.length, before.entries.length + 1);
+});
+
+test('spawned subagents preserve native inheritance and remain separately observable', async () => {
   // Record a heavy Terra main turn first.
   await fetch(`${PROXY}/v1/messages`, {
     method: 'POST',
@@ -408,10 +441,15 @@ test('spawned subagents are pinned to gpt-5.6-sol @ medium regardless of session
       messages: [{ role: 'user', content: 'do subagent work' }],
     }),
   });
-  assert.equal(lastUpstreamBody.model, 'gpt-5.6-sol'); // pinned model, NOT terra
-  assert.equal(lastUpstreamBody.reasoning.effort, 'medium'); // pinned medium, NOT max
+  assert.equal(lastUpstreamBody.model, 'gpt-5.6-terra');
+  assert.equal(lastUpstreamBody.reasoning.effort, 'max');
   const after = await fetch(`${PROXY}/audit?n=50`, { headers: HEADERS }).then((res) => res.json());
   assert.deepEqual(after.entries, before.entries); // subagent does not replace main-turn status
+  assert.equal(after.subagents.at(-1).backendModel, 'gpt-5.6-terra');
+  assert.equal(after.subagents.at(-1).backendEffort, 'max');
+  const control = await fetch(`${PROXY}/control`, { headers: HEADERS }).then((res) => res.json());
+  assert.equal(control.subagentPolicy, 'inherit');
+  assert.equal(control.latestSubagent.sent, 'gpt-5.6-terra@max');
 });
 
 test('marker-like main prompt text does not trigger subagent pinning', async () => {
@@ -445,6 +483,22 @@ test('native picker effort slider (output_config.effort) is honored', async () =
   const observed = await fetch(`${PROXY}/control`, { headers: HEADERS }).then((res) => res.json());
   assert.equal(observed.model, 'gpt-5.6-terra');
   assert.equal(observed.reasoning, 'Extra High (native /effort)');
+});
+
+test('native effort selection outranks gptCode internal @effort aliases', async () => {
+  await fetch(`${PROXY}/v1/messages`, {
+    method: 'POST',
+    headers: HEADERS,
+    body: JSON.stringify({
+      model: 'gpt-5.6-terra@medium',
+      max_tokens: 100,
+      output_config: { effort: 'max' },
+      system: 'x-anthropic-billing-header: cc_is_subagent=true;\nYou are a workflow agent.',
+      messages: [{ role: 'user', content: 'workflow override' }],
+    }),
+  });
+  assert.equal(lastUpstreamBody.model, 'gpt-5.6-terra');
+  assert.equal(lastUpstreamBody.reasoning.effort, 'max');
 });
 
 test('count_tokens estimates', async () => {

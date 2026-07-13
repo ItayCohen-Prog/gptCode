@@ -46,7 +46,9 @@ const DEFAULTS = {
     ],
   },
   text: { verbosity: null },
-  subagent: { model: 'gpt-5.6-sol', effort: 'medium', force: true },
+  // Preserve Claude Code's built-in Agent/Workflow inheritance by default.
+  // Set force:true explicitly to pin all worker requests to this target.
+  subagent: { model: 'gpt-5.6-sol', effort: 'medium', force: false },
   systemPreamble:
     "You are a GPT model running inside the gptCode adaptation of Claude Code. Follow the harness instructions and tool contracts exactly. References to 'Claude' in the harness describe your runtime role, not your identity.",
   launcher: {
@@ -123,5 +125,14 @@ function validateConfig(config, configPath) {
     if (pickerModels.has(entry.model)) throw new Error(`Duplicate models.picker model "${entry.model}" in ${configPath}`);
     pickerIds.add(entry.id);
     pickerModels.add(entry.model);
+  }
+  if (typeof config.subagent?.model !== 'string' || !config.subagent.model.trim()) {
+    throw new Error(`Invalid subagent.model in ${configPath}`);
+  }
+  if (!validEfforts.has(config.subagent?.effort)) {
+    throw new Error(`Invalid subagent.effort in ${configPath}`);
+  }
+  if (typeof config.subagent?.force !== 'boolean') {
+    throw new Error(`Invalid subagent.force in ${configPath}; expected true or false`);
   }
 }

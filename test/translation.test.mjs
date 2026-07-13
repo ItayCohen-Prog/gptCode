@@ -179,6 +179,30 @@ test('image, PDF, and tool-result image inputs remain in request order', () => {
   assert.equal(body.input[2].content[1].image_url, 'https://example.test/image.png');
 });
 
+test('deferred Claude tool references remain valid paired tool outputs', () => {
+  const req = {
+    model: 'claude-opus-4-7',
+    messages: [
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'call_search', name: 'ToolSearch', input: { query: 'select:TaskGet' } }],
+      },
+      {
+        role: 'user',
+        content: [{
+          type: 'tool_result',
+          tool_use_id: 'call_search',
+          content: [{ type: 'tool_reference', tool_name: 'TaskGet' }],
+        }],
+      },
+    ],
+  };
+  const { body } = toOpenAIRequest(req, config);
+  assert.equal(body.input.at(-1).type, 'function_call_output');
+  assert.equal(body.input.at(-1).call_id, 'call_search');
+  assert.equal(body.input.at(-1).output, '[Tool reference loaded: TaskGet]');
+});
+
 test('unsupported request blocks fail explicitly instead of being dropped', () => {
   assert.throws(() => toOpenAIRequest({
     model: 'claude-opus-4-7',

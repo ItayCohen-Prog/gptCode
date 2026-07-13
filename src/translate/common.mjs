@@ -39,7 +39,7 @@ export function resolveModel(modelId, config) {
       if (EFFORTS.has(effort)) return { model: name, effort, explicitEffort: true };
       return { model: modelId, effort: models.default.effort, explicitEffort: false };
     }
-    const pickerTarget = models.picker?.find((entry) => entry.id === modelId);
+    const pickerTarget = models.picker?.find((entry) => entry.id === modelId || entry.model === modelId);
     if (pickerTarget) {
       return { model: pickerTarget.model, effort: pickerTarget.effort, explicitEffort: false };
     }

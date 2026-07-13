@@ -7,18 +7,17 @@ export function toOpenAIRequest(req, config) {
   const { model, effort: baseEffort, explicitEffort } = resolveModel(req.model, config);
   const { conversationMessages, messageSystem } = splitSystemMessages(req.messages);
 
-  // Effort precedence (lowest→highest): family default < thinking-budget
-  // mapping < the picker's native effort slider (output_config.effort) <
-  // an explicit @effort suffix on the model id. The proxy's /control
-  // runtime override (set by /effort) sits above all of this, applied in
-  // the server so it wins for the whole session.
+  // Effort precedence (lowest→highest): family/default model mapping <
+  // thinking-budget mapping < an explicit @effort suffix < Claude Code's
+  // native effort selector (output_config.effort). The native selector wins
+  // because gptCode's internal family aliases also use @effort suffixes.
   let effort = baseEffort;
   if (!explicitEffort && req.thinking?.type === 'disabled') effort = 'none';
   if (!explicitEffort && req.thinking?.type === 'enabled' && req.thinking.budget_tokens) {
     effort = effortForBudget(req.thinking.budget_tokens, config);
   }
   const sliderEffort = normalizeEffort(req.output_config?.effort);
-  if (!explicitEffort && sliderEffort) effort = sliderEffort;
+  if (sliderEffort) effort = sliderEffort;
 
   const body = {
     model,
@@ -283,6 +282,12 @@ function flattenToolResult(block) {
   const texts = [];
   for (const part of block.content ?? []) {
     if (part.type === 'text') texts.push(part.text);
+    else if (part.type === 'tool_reference' && part.tool_name) {
+      // Claude's deferred ToolSearch result: the referenced tool schema is
+      // supplied in the next request's tools array; preserve a paired output
+      // item so the preceding function call remains valid upstream.
+      texts.push(`[Tool reference loaded: ${part.tool_name}]`);
+    }
     else if (part.type === 'image') {
       const url = imageUrlFromSource(part.source);
       if (url) images.push({ type: 'input_image', image_url: url });

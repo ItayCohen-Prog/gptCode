@@ -48,7 +48,7 @@
   "subagent": {
     "model": "gpt-5.6-sol",
     "effort": "medium",
-    "force": true
+    "force": false
   },
   "systemPreamble": "You are a GPT model running inside the gptCode adaptation of Claude Code. Follow the harness instructions and tool contracts exactly.",
   "launcher": {

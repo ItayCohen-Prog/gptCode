@@ -6,11 +6,16 @@ import path from 'node:path';
 import {
   buildClaudeEnvironment,
   buildSessionSettings,
+  familyEffort,
+  isServeRequest,
   isVersionAtLeast,
   normalizePersistedPickerAlias,
   parseLauncherArgs,
   rememberPickerAliases,
   resolveSelectedModel,
+  scavengeRuntimeSettings,
+  sessionModelForResume,
+  shouldPreserveResumedModel,
 } from '../bin/gptcode.js';
 
 const config = {
@@ -29,7 +34,7 @@ const config = {
       haiku: { model: 'gpt-5.6-terra', effort: 'low' },
     },
   },
-  subagent: { model: 'gpt-5.6-sol', effort: 'medium' },
+  subagent: { model: 'gpt-5.6-sol', effort: 'medium', force: false },
   launcher: {
     defaultFamily: 'opus',
     enableToolSearch: true,
@@ -49,15 +54,29 @@ test('launcher-only flags are consumed while Claude flags pass through', () => {
     '--gpt-model', 'gpt-5.6-terra',
     '--clean',
     '--no-gptcode-plugin',
-    '--model', 'sonnet',
     '--effort', 'high',
     '-p', 'hello',
   ]);
   assert.equal(parsed.gptModel, 'gpt-5.6-terra');
   assert.equal(parsed.clean, true);
   assert.equal(parsed.noPlugin, true);
-  assert.equal(parsed.claudeModel, 'sonnet');
+  assert.equal(parsed.claudeModel, null);
+  assert.equal(parsed.hasEffort, true);
   assert.deepEqual(parsed.claudeArgs, ['--effort', 'high', '-p', 'hello']);
+});
+
+test('conflicting model selectors fail and -- stops gptCode option parsing', () => {
+  assert.throws(
+    () => parseLauncherArgs(['--model', 'sonnet', '--gpt-model', 'gpt-5.6-sol']),
+    /mutually exclusive/,
+  );
+  const literal = parseLauncherArgs(['--', '--model', 'sonnet', '--clean']);
+  assert.deepEqual(literal.claudeArgs, ['--', '--model', 'sonnet', '--clean']);
+  assert.equal(literal.claudeModel, null);
+  assert.equal(literal.clean, false);
+  assert.equal(isServeRequest(['--', '--serve']), false);
+  assert.equal(isServeRequest(['--serve']), true);
+  assert.equal(isServeRequest(['serve', '--port=0']), true);
 });
 
 test('Claude child environment enforces isolated state and protected routing', () => {
@@ -71,6 +90,11 @@ test('Claude child environment enforces isolated state and protected routing', (
     ANTHROPIC_SMALL_FAST_MODEL: process.env.ANTHROPIC_SMALL_FAST_MODEL,
     GPTCODE_MODEL: process.env.GPTCODE_MODEL,
     GPTCODE_EFFORT: process.env.GPTCODE_EFFORT,
+    CLAUDE_CODE_SUBAGENT_MODEL: process.env.CLAUDE_CODE_SUBAGENT_MODEL,
+    CLAUDE_CODE_EFFORT_LEVEL: process.env.CLAUDE_CODE_EFFORT_LEVEL,
+    CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING,
+    MAX_THINKING_TOKENS: process.env.MAX_THINKING_TOKENS,
+    CLAUDE_CODE_DISABLE_AGENT_VIEW: process.env.CLAUDE_CODE_DISABLE_AGENT_VIEW,
   };
   process.env.OPENAI_API_KEY = 'ambient-openai-key';
   process.env.ANTHROPIC_API_KEY = 'ambient-anthropic-key';
@@ -81,12 +105,17 @@ test('Claude child environment enforces isolated state and protected routing', (
   process.env.ANTHROPIC_SMALL_FAST_MODEL = 'ambient-claude-fast-model';
   process.env.GPTCODE_MODEL = 'ambient-forced-model';
   process.env.GPTCODE_EFFORT = 'medium';
+  process.env.CLAUDE_CODE_SUBAGENT_MODEL = 'ambient-worker';
+  process.env.CLAUDE_CODE_EFFORT_LEVEL = 'max';
+  process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING = '1';
+  process.env.MAX_THINKING_TOKENS = '0';
+  process.env.CLAUDE_CODE_DISABLE_AGENT_VIEW = '0';
   try {
     const env = buildClaudeEnvironment(config, 43123, 'random-token', { gptModel: null });
     assert.equal(env.CLAUDE_CONFIG_DIR, config.claudeHome);
     assert.equal(env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:43123');
     assert.equal(env.ANTHROPIC_AUTH_TOKEN, 'random-token');
-    assert.equal(env.ANTHROPIC_MODEL, 'gpt-5.6-sol');
+    assert.equal(env.ANTHROPIC_MODEL, undefined);
     assert.equal(env.ANTHROPIC_CUSTOM_MODEL_OPTION, 'gpt-5.6-sol');
     assert.equal(env.ANTHROPIC_CUSTOM_MODEL_OPTION_NAME, 'GPT-5.6 Sol via gptCode');
     assert.match(env.ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES, /thinking/);
@@ -107,6 +136,11 @@ test('Claude child environment enforces isolated state and protected routing', (
     assert.equal(env.ANTHROPIC_SMALL_FAST_MODEL, undefined);
     assert.equal(env.GPTCODE_MODEL, undefined);
     assert.equal(env.GPTCODE_EFFORT, undefined);
+    assert.equal(env.CLAUDE_CODE_SUBAGENT_MODEL, undefined);
+    assert.equal(env.CLAUDE_CODE_EFFORT_LEVEL, undefined);
+    assert.equal(env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING, undefined);
+    assert.equal(env.MAX_THINKING_TOKENS, undefined);
+    assert.equal(env.CLAUDE_CODE_DISABLE_AGENT_VIEW, '1');
     assert.equal(env.SAFE_CUSTOM_VALUE, 'kept');
   } finally {
     restore('OPENAI_API_KEY', previous.OPENAI_API_KEY);
@@ -118,7 +152,28 @@ test('Claude child environment enforces isolated state and protected routing', (
     restore('ANTHROPIC_SMALL_FAST_MODEL', previous.ANTHROPIC_SMALL_FAST_MODEL);
     restore('GPTCODE_MODEL', previous.GPTCODE_MODEL);
     restore('GPTCODE_EFFORT', previous.GPTCODE_EFFORT);
+    restore('CLAUDE_CODE_SUBAGENT_MODEL', previous.CLAUDE_CODE_SUBAGENT_MODEL);
+    restore('CLAUDE_CODE_EFFORT_LEVEL', previous.CLAUDE_CODE_EFFORT_LEVEL);
+    restore('CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING', previous.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING);
+    restore('MAX_THINKING_TOKENS', previous.MAX_THINKING_TOKENS);
+    restore('CLAUDE_CODE_DISABLE_AGENT_VIEW', previous.CLAUDE_CODE_DISABLE_AGENT_VIEW);
   }
+});
+
+test('explicit fixed subagent policy exports a truthful native worker model', () => {
+  const fixed = { ...config, subagent: { model: 'gpt-5.6-sol', effort: 'medium', force: true } };
+  const env = buildClaudeEnvironment(fixed, 43123, 'random-token', {});
+  assert.equal(env.CLAUDE_CODE_SUBAGENT_MODEL, 'gpt-5.6-sol');
+});
+
+test('family model flags imply their configured effort unless --effort was explicit', () => {
+  assert.equal(familyEffort(config, parseLauncherArgs(['--model', 'opus'])), 'high');
+  assert.equal(familyEffort(config, parseLauncherArgs(['--model', 'sonnet'])), 'medium');
+  assert.equal(familyEffort(config, parseLauncherArgs(['--model', 'haiku'])), 'low');
+  assert.equal(parseLauncherArgs(['--model', 'haiku', '--effort', 'xhigh']).hasEffort, true);
+  const direct = parseLauncherArgs(['--gpt-model', 'gpt-5.6-terra@low']);
+  assert.equal(resolveSelectedModel(config, direct), 'gpt-5.6-terra');
+  assert.equal(familyEffort(config, direct), 'low');
 });
 
 test('session settings select the real GPT model and allow isolated user overrides', () => {
@@ -138,6 +193,52 @@ test('session settings select the real GPT model and allow isolated user overrid
   assert.equal(settings.enforceAvailableModels, true);
   assert.equal(settings.effortLevel, 'high');
   assert.match(settings.statusLine.command, /statusline\.mjs/);
+});
+
+test('resume and continue launches do not replace the model stored in the session', () => {
+  for (const args of [['--resume', 'id'], ['--resume=id'], ['-r', 'id'], ['--continue'], ['-c']]) {
+    const parsed = parseLauncherArgs(args);
+    assert.equal(shouldPreserveResumedModel(parsed), true);
+    const settings = buildSessionSettings(config, null, 'gpt-5.6-terra', true);
+    assert.equal(settings.model, undefined);
+    assert.deepEqual(settings.availableModels, ['gpt-5.6-terra', 'gpt-5.6-sol', 'fable']);
+  }
+  assert.equal(shouldPreserveResumedModel(parseLauncherArgs(['--resume', 'id', '--model', 'opus'])), false);
+});
+
+test('resume routing recovers the last backend model from the isolated session transcript', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gptcode-resume-'));
+  const claudeHome = path.join(home, 'claude');
+  const cwd = path.join(home, 'repo');
+  const key = path.resolve(cwd).replace(/:/g, '-').replace(/[\\/]/g, '-');
+  const projectDir = path.join(claudeHome, 'projects', key);
+  const sessionId = '11111111-2222-4333-8444-555555555555';
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.writeFileSync(path.join(projectDir, `${sessionId}.jsonl`), [
+    JSON.stringify({ message: { role: 'assistant', model: 'claude-opus-4-7' } }),
+    JSON.stringify({ message: { role: 'assistant', model: 'gpt-5.6-sol' } }),
+    JSON.stringify({ type: 'last-prompt' }),
+  ].join('\n'));
+  try {
+    const isolated = { ...config, claudeHome };
+    assert.equal(sessionModelForResume(isolated, parseLauncherArgs(['--resume', sessionId]), cwd), 'gpt-5.6-sol');
+    assert.equal(sessionModelForResume(isolated, parseLauncherArgs(['--continue']), cwd), 'gpt-5.6-sol');
+    assert.equal(sessionModelForResume(isolated, parseLauncherArgs(['--resume', sessionId, '--model', 'sonnet']), cwd), null);
+    const env = buildClaudeEnvironment(isolated, 43123, 'random-token', {
+      ...parseLauncherArgs(['--resume', sessionId]),
+      resumedModel: 'gpt-5.6-sol',
+      resolvedModel: 'gpt-5.6-sol',
+    });
+    assert.equal(env.ANTHROPIC_MODEL, 'gpt-5.6-sol');
+    assert.equal(env.ANTHROPIC_CUSTOM_MODEL_OPTION, 'gpt-5.6-sol');
+
+    const legacyId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    fs.writeFileSync(path.join(projectDir, `${legacyId}.jsonl`),
+      `${JSON.stringify({ message: { role: 'assistant', model: 'claude-opus-4-7' } })}\n`);
+    assert.equal(sessionModelForResume(isolated, parseLauncherArgs(['--resume', legacyId]), cwd), 'gpt-5.6-sol');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test('GPT model override also becomes the visible Claude session model', () => {
@@ -204,6 +305,25 @@ test('Claude native-menu minimum version comparison is lexicographic', () => {
   assert.equal(isVersionAtLeast('2.0.999', '2.1.203'), false);
   assert.equal(isVersionAtLeast('1.99.999', '2.1.203'), false);
   assert.equal(isVersionAtLeast('3.0.0', '2.1.203'), true);
+});
+
+test('stale temporary settings are scavenged without touching fresh files', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gptcode-runtime-'));
+  const runtime = path.join(home, 'runtime');
+  fs.mkdirSync(runtime);
+  const stale = path.join(runtime, 'settings-123-deadbeef.json');
+  const fresh = path.join(runtime, 'settings-456-cafebabe.json');
+  fs.writeFileSync(stale, '{}');
+  fs.writeFileSync(fresh, '{}');
+  const now = Date.now();
+  fs.utimesSync(stale, new Date(now - 25 * 60 * 60 * 1000), new Date(now - 25 * 60 * 60 * 1000));
+  try {
+    scavengeRuntimeSettings({ home }, now);
+    assert.equal(fs.existsSync(stale), false);
+    assert.equal(fs.existsSync(fresh), true);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 
 function restore(name, value) {

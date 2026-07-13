@@ -12,7 +12,7 @@ const GREEN = '\x1b[38;5;114m';
 const BOLD = '\x1b[1m';
 const RESET = '\x1b[0m';
 
-const EFFORT_LABELS = { low: 'Light', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Ultra', none: 'None' };
+const EFFORT_LABELS = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max', ultracode: 'Ultracode', none: 'none' };
 
 async function readStdin() {
   const chunks = [];
@@ -68,12 +68,15 @@ const effortLabel = effortRaw ? EFFORT_LABELS[effortRaw] ?? effortRaw : 'Auto';
 const auth = process.env.GPTCODE_STATUS_AUTH || 'ChatGPT';
 const dir = shorten(input.workspace?.current_dir || input.cwd || '');
 
-const sep = `${DIM} · ${RESET}`;
-const parts = [
-  `${ORANGE}${BOLD}⚡ gptCode${RESET}`,
-  `${CYAN}${model}${RESET}`,
-  `${GREEN}${effortLabel}${RESET}`,
-  `${DIM}${auth}${RESET}`,
-];
-if (dir) parts.push(`${DIM}${dir}${RESET}`);
+const color = !('NO_COLOR' in process.env) && process.env.TERM !== 'dumb';
+const sep = color ? `${DIM} · ${RESET}` : ' · ';
+const parts = color
+  ? [
+      `${ORANGE}${BOLD}⚡ gptCode${RESET}`,
+      `${CYAN}${model}${RESET}`,
+      `${GREEN}${effortLabel}${RESET}`,
+      `${DIM}${auth}${RESET}`,
+    ]
+  : ['gptCode', model, effortLabel, auth];
+if (dir) parts.push(color ? `${DIM}${dir}${RESET}` : dir);
 process.stdout.write(parts.join(sep));

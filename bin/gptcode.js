@@ -12,19 +12,45 @@ const PACKAGE = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf
 const rawArgs = process.argv.slice(2);
 
 async function main() {
-  if (hasFlag('--help', '-h') || rawArgs[0] === 'help') return printHelp();
-  if (hasFlag('--version', '-v') || rawArgs[0] === 'version') return console.log(PACKAGE.version);
+  if (rawArgs.length === 1 && ['--help', '-h', 'help'].includes(rawArgs[0])) return printHelp();
+  if (rawArgs.length === 1 && ['--version', '-v', 'version'].includes(rawArgs[0])) return console.log(PACKAGE.version);
 
   const command = rawArgs[0];
+  const management = blockedManagementCommand(rawArgs);
+  if (management) {
+    throw new Error(`"${management}" manages the shared Claude Code installation and is blocked inside gptCode; run "claude ${management}" explicitly outside gptCode`);
+  }
+  if (blockedAgentView(rawArgs)) {
+    throw new Error('interactive Agent View dispatches detached workers and is not safe with gptCode\'s session-local proxy; foreground Agent and Workflow tools remain available');
+  }
   if (command === 'doctor') return doctor();
   if (command === 'config') return configCommand(rawArgs.slice(1));
   if (command === 'auth') return authCommand(rawArgs.slice(1));
-  if (command === 'serve' || rawArgs.includes('--serve')) return serve();
+  if (isServeRequest(rawArgs)) return serve();
   return launchClaude();
 }
 
-function hasFlag(...names) {
-  return names.some((name) => rawArgs.includes(name));
+function blockedAgentView(args) {
+  const active = argsBeforeDelimiter(args);
+  const index = active.indexOf('agents');
+  if (index === -1 || ['-p', '--print'].includes(active[index - 1])) return false;
+  return !active.includes('--help') && !active.includes('-h') && !active.includes('--json');
+}
+
+function blockedManagementCommand(args) {
+  const active = argsBeforeDelimiter(args);
+  return active.find((arg, index) =>
+    ['update', 'upgrade', 'install'].includes(arg) && !['-p', '--print'].includes(active[index - 1])) || null;
+}
+
+function argsBeforeDelimiter(args) {
+  const end = args.indexOf('--');
+  return end === -1 ? args : args.slice(0, end);
+}
+
+function isServeRequest(args) {
+  const active = argsBeforeDelimiter(args);
+  return active[0] === 'serve' || active.includes('--serve');
 }
 
 function printHelp() {
@@ -43,26 +69,40 @@ Usage:
   gptcode config init              Create a starter per-user configuration
   gptcode serve [--port PORT]      Run only the local translation proxy
 
+Interactive controls:
+  /model                           Choose Sol or Terra in Claude's native menu
+  /effort                          Choose auto/low/medium/high/xhigh/max/Ultracode
+  /gptcode:gpt-status              Verify main and workflow-worker routing
+
 Claude Code arguments pass through except gptCode's own flags, --model, and --settings,
 which is safely merged into a temporary isolated settings file. gptCode never
 uses an OpenAI API key and stores Claude state under GPTCODE_HOME (default
 ~/.gptcode). GPTCODE_CONFIG selects another config file; GPTCODE_CODEX_HOME
-selects a separate Codex OAuth profile.`);
+selects a separate Codex OAuth profile. Foreground Agent and Workflow tools
+inherit the selected GPT model/effort. Detached --bg/--background/--tmux modes
+are rejected because their workers cannot safely outlive the local proxy.`);
 }
 
 async function launchClaude() {
   const config = loadConfig();
   const parsed = parseLauncherArgs(rawArgs);
+  if (parsed.detached) {
+    throw new Error(`${parsed.detached} is not safe with gptCode's session-local proxy; run agents and workflows in the foreground`);
+  }
   const claudeCheck = checkClaudeVersion();
   if (!claudeCheck.ok) throw new Error(claudeCheck.detail);
   const auth = resolveUpstream(config);
   await auth.validate();
   normalizePersistedPickerAlias(config);
-  const selectedModel = resolveSelectedModel(config, parsed);
+  const resumedModel = sessionModelForResume(config, parsed);
+  const selectedModel = resumedModel || resolveSelectedModel(config, parsed);
+  parsed.resumedModel = resumedModel;
+  parsed.resolvedModel = selectedModel;
   rememberPickerAliases(config, selectedModel);
 
   ensurePrivateDirectory(config.home);
   ensurePrivateDirectory(config.claudeHome);
+  scavengeRuntimeSettings(config);
 
   const token = crypto.randomBytes(32).toString('base64url');
   const nonce = crypto.randomBytes(18).toString('base64url');
@@ -92,12 +132,14 @@ async function launchClaude() {
   process.once('SIGTERM', onSignal);
 
   try {
-    const sessionSettings = buildSessionSettings(config, parsed.userSettings, selectedModel);
+    const sessionSettings = buildSessionSettings(config, parsed.userSettings, selectedModel, shouldPreserveResumedModel(parsed));
     settingsFile = writeSessionSettings(config, sessionSettings);
     const env = buildClaudeEnvironment(config, proxy.port, token, parsed);
     const args = ['--settings', settingsFile];
     if (parsed.clean) args.push('--setting-sources', 'user', '--strict-mcp-config');
     if (!parsed.noPlugin) args.push('--plugin-dir', path.join(ROOT, 'claude-plugin'));
+    const impliedEffort = familyEffort(config, parsed);
+    if (impliedEffort && !parsed.hasEffort) args.push('--effort', impliedEffort);
     args.push(...parsed.claudeArgs);
 
     claude = spawnClaude(args, env);
@@ -117,10 +159,15 @@ function parseLauncherArgs(args) {
   let clean = false;
   let noPlugin = false;
   let userSettings = null;
+  let hasEffort = false;
+  let detached = null;
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
-    if (arg === '--gpt-model') {
+    if (arg === '--') {
+      claudeArgs.push(...args.slice(index));
+      break;
+    } else if (arg === '--gpt-model') {
       gptModel = requiredValue(args, ++index, '--gpt-model');
     } else if (arg.startsWith('--gpt-model=')) {
       gptModel = requiredInlineValue(arg, '--gpt-model');
@@ -137,10 +184,69 @@ function parseLauncherArgs(args) {
     } else if (arg.startsWith('--settings=')) {
       userSettings = readSettings(requiredInlineValue(arg, '--settings'));
     } else {
+      if (arg === '--effort' || arg.startsWith('--effort=')) hasEffort = true;
+      if (arg === '--bg' || arg === '--background' || arg === '--tmux' || arg.startsWith('--tmux=')) detached = arg;
       claudeArgs.push(arg);
     }
   }
-  return { claudeArgs, gptModel, claudeModel, clean, noPlugin, userSettings };
+  if (gptModel && claudeModel) {
+    throw new Error('--gpt-model and --model are mutually exclusive; choose one model selector');
+  }
+  return { claudeArgs, gptModel, claudeModel, clean, noPlugin, userSettings, hasEffort, detached };
+}
+
+function familyEffort(config, parsed) {
+  const explicit = parsed.gptModel || parsed.claudeModel;
+  const suffix = typeof explicit === 'string' && explicit.match(/@(?:none|low|medium|high|xhigh|max)$/)?.[0].slice(1);
+  return suffix || (parsed.claudeModel && config.models.families[parsed.claudeModel]?.effort) || null;
+}
+
+function shouldPreserveResumedModel(parsed) {
+  if (parsed.gptModel || parsed.claudeModel) return false;
+  return parsed.claudeArgs.some((arg) =>
+    arg === '--resume' || arg === '-r' || arg.startsWith('--resume=') || arg === '--continue' || arg === '-c');
+}
+
+function sessionModelForResume(config, parsed, cwd = process.cwd()) {
+  if (parsed.gptModel || parsed.claudeModel) return null;
+  let sessionId = null;
+  for (let index = 0; index < parsed.claudeArgs.length; index++) {
+    const arg = parsed.claudeArgs[index];
+    if (arg === '--resume' || arg === '-r') sessionId = parsed.claudeArgs[index + 1] || null;
+    else if (arg.startsWith('--resume=')) sessionId = arg.slice('--resume='.length);
+  }
+  const projectKey = path.resolve(cwd).replace(/:/g, '-').replace(/[\\/]/g, '-');
+  const projectDir = path.join(config.claudeHome, 'projects', projectKey);
+  let file = sessionId ? path.join(projectDir, `${sessionId}.jsonl`) : null;
+  if (!file && parsed.claudeArgs.some((arg) => arg === '--continue' || arg === '-c')) {
+    try {
+      file = fs.readdirSync(projectDir)
+        .filter((name) => name.endsWith('.jsonl'))
+        .map((name) => path.join(projectDir, name))
+        .sort((left, right) => fs.statSync(right).mtimeMs - fs.statSync(left).mtimeMs)[0] || null;
+    } catch {
+      return null;
+    }
+  }
+  if (!file) return null;
+  try {
+    const lines = fs.readFileSync(file, 'utf8').trimEnd().split(/\r?\n/).reverse();
+    for (const line of lines) {
+      const model = JSON.parse(line)?.message?.model;
+      if (typeof model !== 'string') continue;
+      if (model.startsWith('gpt-') || /^o\d/.test(model)) {
+        return model.replace(/@(?:none|low|medium|high|xhigh|max)$/, '');
+      }
+      const picker = config.models.picker?.find((entry) => entry.id === model || entry.model === model);
+      if (picker) return picker.model;
+      for (const [family, target] of Object.entries(config.models.families || {})) {
+        if (model === family || model.includes(`-${family}-`)) return target.model;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function requiredValue(args, index, flag) {
@@ -164,7 +270,7 @@ function readSettings(value) {
   }
 }
 
-function buildSessionSettings(config, userSettings, modelOverride = null) {
+function buildSessionSettings(config, userSettings, modelOverride = null, preserveResumedModel = false) {
   const statuslinePath = path.join(ROOT, 'src', 'statusline.mjs').replace(/\\/g, '/');
   const defaultTarget = config.models.families[config.launcher.defaultFamily] ?? config.models.default;
   const requestedModel = modelOverride || userSettings?.model || defaultTarget.model;
@@ -179,7 +285,7 @@ function buildSessionSettings(config, userSettings, modelOverride = null) {
   const generated = {
     // Select the real GPT ID. Starting from the `opus` alias makes Claude Code
     // report a Claude model in its startup card even though the proxy routes GPT.
-    model: selectedModel,
+    ...(preserveResumedModel ? {} : { model: selectedModel }),
     availableModels,
     enforceAvailableModels: true,
     ...(config.launcher.statusLine === false
@@ -189,7 +295,10 @@ function buildSessionSettings(config, userSettings, modelOverride = null) {
   const merged = deepObjectMerge(generated, userSettings ?? {});
   // The requested model was normalized above. Keep routing fields protected so
   // Claude's built-in "Default" entry cannot restore a misleading Claude label.
-  return { ...merged, model: selectedModel, availableModels, enforceAvailableModels: true };
+  const protectedSettings = { ...merged, availableModels, enforceAvailableModels: true };
+  if (preserveResumedModel) delete protectedSettings.model;
+  else protectedSettings.model = selectedModel;
+  return protectedSettings;
 }
 
 function writeSessionSettings(config, settings) {
@@ -200,20 +309,32 @@ function writeSessionSettings(config, settings) {
   return file;
 }
 
+function scavengeRuntimeSettings(config, now = Date.now()) {
+  const runtimeDir = path.join(config.home, 'runtime');
+  try {
+    for (const entry of fs.readdirSync(runtimeDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^settings-\d+-[a-f0-9]+\.json$/i.test(entry.name)) continue;
+      const file = path.join(runtimeDir, entry.name);
+      if (now - fs.statSync(file).mtimeMs > 24 * 60 * 60 * 1000) fs.rmSync(file, { force: true });
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
 function buildClaudeEnvironment(config, port, token, parsed) {
   const env = { ...process.env, ...config.launcher.env };
   for (const name of RESERVED_PROVIDER_ENV) delete env[name];
   const opus = config.models.families.opus;
   const sonnet = config.models.families.sonnet;
   const haiku = config.models.families.haiku;
-  const selectedModel = resolveSelectedModel(config, parsed);
+  const selectedModel = parsed.resolvedModel || resolveSelectedModel(config, parsed);
   const alternate = config.models.picker?.find((entry) => entry.model !== selectedModel) ?? opus;
   const capabilities = 'effort,xhigh_effort,max_effort,thinking,adaptive_thinking,interleaved_thinking';
   Object.assign(env, {
     CLAUDE_CONFIG_DIR: config.claudeHome,
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
     ANTHROPIC_AUTH_TOKEN: token,
-    ANTHROPIC_MODEL: selectedModel,
     ANTHROPIC_CUSTOM_MODEL_OPTION: selectedModel,
     ANTHROPIC_CUSTOM_MODEL_OPTION_NAME: modelDisplayName(selectedModel, config),
     ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION: 'GPT model routed through Codex OAuth by gptCode',
@@ -234,14 +355,18 @@ function buildClaudeEnvironment(config, port, token, parsed) {
     ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME: modelDisplayName(haiku.model, config),
     ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION: 'Fast GPT configuration routed through Codex OAuth by gptCode',
     ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES: capabilities,
-    CLAUDE_CODE_SUBAGENT_MODEL: config.subagent.model,
     API_TIMEOUT_MS: String(config.upstream.timeoutMs),
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    CLAUDE_CODE_DISABLE_AGENT_VIEW: '1',
     DISABLE_TELEMETRY: '1',
     DISABLE_ERROR_REPORTING: '1',
     ENABLE_TOOL_SEARCH: config.launcher.enableToolSearch === false ? 'false' : 'true',
     GPTCODE_STATUS_AUTH: 'Codex OAuth',
   });
+  // Keep resumed sessions on their saved model unless this launch explicitly
+  // selected one. Claude documents ANTHROPIC_MODEL as a resume override.
+  if (parsed.gptModel || parsed.claudeModel || parsed.resumedModel) env.ANTHROPIC_MODEL = selectedModel;
+  if (config.subagent.force) env.CLAUDE_CODE_SUBAGENT_MODEL = config.subagent.model;
   return env;
 }
 
@@ -260,7 +385,8 @@ function resolveSelectedModel(config, parsed = {}) {
   if (requested === 'fable') {
     return savedFableTarget(config, defaultTarget.model);
   }
-  return config.models.families[requested]?.model ?? requested;
+  const resolved = config.models.families[requested]?.model ?? requested;
+  return resolved.replace(/@(?:none|low|medium|high|xhigh|max)$/, '');
 }
 
 function readPersistedClaudeModel(config) {
@@ -358,6 +484,11 @@ const RESERVED_PROVIDER_ENV = [
   'CLAUDE_CODE_USE_VERTEX',
   'CLAUDE_CODE_OAUTH_TOKEN',
   'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY',
+  'CLAUDE_CODE_SUBAGENT_MODEL',
+  'CLAUDE_CODE_EFFORT_LEVEL',
+  'CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING',
+  'CLAUDE_CODE_DISABLE_AGENT_VIEW',
+  'MAX_THINKING_TOKENS',
   'CODEX_ACCESS_TOKEN',
   'GPTCODE_MODEL',
   'GPTCODE_EFFORT',
@@ -430,6 +561,7 @@ async function startProxy({ token, nonce, port, config, initialModel = null }) {
     };
     const onMessage = (message) => {
       if (message?.type === 'gptcode-ready' && message.nonce === nonce) done(null, message);
+      if (message?.type === 'gptcode-error') done(new Error(`proxy startup failed: ${message.message}`));
     };
     const onError = (error) => done(error);
     const onExit = (code) => done(new Error(`proxy exited during startup (code ${code})${stderr ? `: ${stderr.trim()}` : ''}`));
@@ -482,8 +614,9 @@ async function serve() {
 
 function numberOption(args, name, fallback) {
   const index = args.indexOf(name);
-  if (index === -1) return fallback;
-  const value = Number(requiredValue(args, index + 1, name));
+  const inline = args.find((arg) => arg.startsWith(`${name}=`));
+  if (index === -1 && !inline) return fallback;
+  const value = Number(inline ? requiredInlineValue(inline, name) : requiredValue(args, index + 1, name));
   if (!Number.isInteger(value) || value < 0 || value > 65535) throw new Error(`${name} must be an integer from 0 to 65535`);
   return value;
 }
@@ -508,6 +641,7 @@ function configCommand(args) {
         haiku: { model: 'gpt-5.6-terra', effort: 'low' },
       },
     },
+    subagent: { model: 'gpt-5.6-sol', effort: 'medium', force: false },
   };
   fs.writeFileSync(file, `${JSON.stringify(starter, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
   console.log(`created ${file}`);
@@ -541,7 +675,12 @@ async function doctor() {
   } catch (error) {
     checks.push({ name: 'Codex OAuth', ok: false, detail: error.message });
   }
-  checks.push({ name: 'Config', ok: true, detail: config.configPath });
+  checks.push({
+    name: 'Config',
+    ok: true,
+    detail: `${fs.existsSync(config.configPath) ? config.configPath : 'built-in defaults (no user config file)'}; ` +
+      `subagents=${config.subagent.force ? `${config.subagent.model}@${config.subagent.effort} fixed` : 'native inherit'}`,
+  });
 
   for (const check of checks) console.log(`${check.ok ? 'PASS' : 'FAIL'}  ${check.name}: ${check.detail}`);
   if (checks.some((check) => !check.ok)) process.exitCode = 1;
@@ -620,10 +759,17 @@ export {
   RESERVED_PROVIDER_ENV,
   buildClaudeEnvironment,
   buildSessionSettings,
+  blockedAgentView,
+  blockedManagementCommand,
   deepObjectMerge,
+  familyEffort,
+  isServeRequest,
   isVersionAtLeast,
   parseLauncherArgs,
   normalizePersistedPickerAlias,
   rememberPickerAliases,
   resolveSelectedModel,
+  scavengeRuntimeSettings,
+  sessionModelForResume,
+  shouldPreserveResumedModel,
 };
