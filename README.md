@@ -71,16 +71,13 @@ Most unrecognized options pass through to Claude Code. This includes permission 
 
 ### Model and effort controls
 
-Claude Code starts on the real GPT model ID and labels it truthfully (for example, `gpt-5.6-sol`). Its built-in `/model` picker exposes the two GPT targets using a custom row for the selected model and a dynamically renamed, GPT-backed row for the other:
+At startup, gptCode reads the visible GPT catalog from the current Codex OAuth account and feeds it into Claude Code's built-in `/model` picker. The selected model occupies Claude's custom row so the startup card immediately shows its raw GPT ID; the remaining account models appear as gateway rows. The exact list is account- and rollout-dependent. A current catalog can include GPT-5.6 Sol, Terra, and Luna alongside GPT-5.5, GPT-5.4, GPT-5.4 Mini, and GPT-5.3 Codex Spark. Hidden and non-GPT backend entries are not advertised.
 
-| Picker label | GPT target |
-| --- | --- |
-| GPT-5.6 Sol via gptCode | `gpt-5.6-sol` |
-| GPT-5.6 Terra via gptCode | `gpt-5.6-terra` |
+Use Claude's native `/model`, `/effort`, `--model`, and `--effort` controls for normal work. Press `Enter` in `/model` to save a choice inside gptCode's isolated Claude profile, or `s` for the current session only. Saved choices never change normal Claude Code's settings. If a saved or resumed model is no longer available to the account, gptCode fails clearly instead of silently switching the session to another model.
 
-Use Claude's native `/model`, `/effort`, `--model`, and `--effort` controls for normal work. The built-in effort slider exposes auto, low, medium, high, xhigh, max, and Ultracode; Ultracode uses GPT xhigh reasoning with Claude Code's workflow preset. Some explanatory copy inside Claude's native menu still names Claude families because that text is built into the shell; the gptCode footer and native status screen are the canonical routing display.
+Claude Code's gateway API exposes model IDs and display names but not per-model effort capabilities. The native `/effort` menu therefore shows its standard choices even when a GPT model supports fewer levels. gptCode clamps an unsupported choice to the closest supported level and the footer shows the effective value; for example, `max` becomes `xhigh` on a model whose catalog stops at `xhigh`. Ultracode uses GPT `xhigh` reasoning with Claude Code's workflow preset.
 
-Press `Enter` in `/model` to save the choice inside gptCode's isolated Claude profile, or `s` for the current session only. The saved choice is honored on the next `gptcode` launch and never changes normal Claude Code's settings. `fable` is an internal compatibility row used to render the alternate GPT option; do not pass it on the command line.
+Some shell-owned UI copy cannot be renamed by a gateway: the immutable `Default` row may mention an organization, and native `/status` can expose a Claude-compatible gateway ID. The gptCode footer canonicalizes that ID to the real GPT model and effective effort. No separate GPT status command is needed; use native `/status` plus the footer.
 
 Use Claude's built-in `/status` command for the session version, ID, working directory, active GPT model, and loopback connection. It is shell-owned, opens immediately, and consumes no GPT turn. The always-visible gptCode footer adds the current effort and truthful `Codex OAuth` backend label. Together they replace the former `/gptcode:gpt-status` skill, which was removed because invoking a custom status skill unnecessarily consumed a model turn.
 
@@ -96,6 +93,8 @@ The authentication flow is deliberately narrow:
 4. gptCode rereads only the resulting access token.
 
 gptCode never uses, copies, exposes, or writes the Codex refresh token and never rewrites `~/.codex/auth.json`. It parses Codex's credential document only to extract the short-lived access token. Codex remains the sole owner of its login cache. The cache is shared by default, so the Codex process may update it during a normal OAuth refresh.
+
+Some subscription models are gated by the installed Codex client version. gptCode asks the installed `codex app-server` for its public client identity and uses that identity for backend compatibility, while also sending `x-gptcode-version` so requests remain attributable to gptCode. It does not claim an invented client version. If the installed Codex CLI cannot report a compatible identity, startup fails with an upgrade-oriented error instead of falling back to an API key.
 
 For a completely separate Codex login cache, set `GPTCODE_CODEX_HOME` to a dedicated directory and run Codex login against that directory once:
 
@@ -118,7 +117,7 @@ Claude isolation is a release invariant, not a convention. Codex OAuth ownership
 | Surface | Normal CLI | gptCode |
 | --- | --- | --- |
 | Claude user state | `~/.claude` | `~/.gptcode/claude` via `CLAUDE_CONFIG_DIR` |
-| Native picker alias state | none | `~/.gptcode/picker-state.json`, used only to restore the stable GPT target Claude saved as `fable` |
+| Legacy picker migration state | none | `~/.gptcode/picker-state.json`, read only for profiles created by the pre-discovery two-row picker |
 | Claude session history | normal Claude profile | isolated gptCode profile |
 | Claude plugins/skills/hooks | normal Claude profile | isolated gptCode profile |
 | Provider environment | caller's normal environment | protected loopback routing; provider credentials and proxy variables stripped from child |
@@ -128,7 +127,7 @@ Claude isolation is a release invariant, not a convention. Codex OAuth ownership
 
 Project-owned files such as `CLAUDE.md`, `.claude/settings.json`, project skills, and `.mcp.json` still load by default because they are part of the project being worked on. `gptcode --clean` limits Claude setting sources to the isolated user profile when troubleshooting.
 
-Running gptCode does not set persistent environment variables, modify PATH, install a Claude plugin, or write to normal Claude user settings. The proxy may ask Codex itself to refresh the shared login cache when required; use `GPTCODE_CODEX_HOME` if even that normal Codex-owned update must be separated. Uninstalling the npm package does not remove `~/.gptcode`; delete that directory separately only if you also want to delete gptCode session history and settings.
+Running gptCode does not set persistent environment variables, modify PATH, install a Claude plugin, or write to normal Claude user settings. The isolated Claude child has telemetry, error reporting, and its auto-updater disabled. Gateway model discovery still requires Claude's model-list request, so gptCode cannot use Claude's broader "disable all nonessential traffic" switch. The proxy may ask Codex itself to refresh the shared login cache when required; use `GPTCODE_CODEX_HOME` if even that normal Codex-owned update must be separated. Uninstalling the npm package does not remove `~/.gptcode`; delete that directory separately only if you also want to delete gptCode session history and settings.
 
 ## Configuration
 
@@ -144,7 +143,9 @@ The default path is `~/.gptcode/config.json`. Set `GPTCODE_CONFIG` to use anothe
 Important fields:
 
 - `models.default`: fallback GPT model and effort.
-- `models.families`: Opus/Sonnet/Haiku/Fable mappings.
+- `models.discovery`: discover the current OAuth account's visible GPT catalog at startup (recommended and enabled by default).
+- `models.picker`: one or more fallback models, display-name overrides, legacy ID aliases, and direct-request fallback efforts. When discovery succeeds, unavailable configured models are not advertised.
+- `models.families`: Opus/Sonnet/Haiku compatibility mappings. Missing targets are reconciled to the live catalog before launch.
 - `reasoning.summary`: reasoning summary mode; set `null` to disable.
 - `reasoning.mode`: optional backend reasoning mode.
 - `reasoning.budgetTiers`: legacy extended-thinking budget mapping.
@@ -152,7 +153,6 @@ Important fields:
 - `subagent`: Claude Code Agent/Workflow routing policy. The default `force: false` preserves native inheritance and explicit per-agent choices. Set `force: true` only when you intentionally want every worker pinned to the configured model/effort.
 - `systemPreamble`: short identity/adapter preamble; set `null` or an empty string to disable.
 - `launcher.statusLine`: enable the backend-aware gptCode footer.
-- `models.picker`: exactly two distinct GPT display names and upstream targets used by the native `/model` menu. Its effort values are validated fallbacks for direct model-ID requests; the native `/effort` selection wins during interactive use.
 - `launcher.enableToolSearch`: preserve Claude MCP tool search when using a third-party base URL.
 - `launcher.env`: additional child-only environment values. Provider routing and credential variables are reserved and cannot be overridden here.
 
@@ -178,7 +178,7 @@ Supported environment variables:
 | Image and base64 PDF input | Implemented |
 | Extended reasoning replay across tool turns | Tested with encrypted reasoning items |
 | Native Claude effort slider | Live-tested |
-| Structured output / `--json-schema` | Mapped, unit-tested, and live-tested |
+| Structured output / `--json-schema` | Object-root schemas mapped, unit-tested, and live-tested; non-object tool schemas fail clearly because both provider tool contracts require object inputs |
 | Strict function schemas | Mapped and unit-tested |
 | Built-in Agent and Workflow routing | Live-tested with genuine Claude Agent/Workflow fan-out; defaults to native model/effort inheritance |
 | MCP/tool search | Enabled; requires broader live regression coverage |
@@ -242,7 +242,7 @@ Reinstall from the checkout with `npm install -g .` if the shim points to an old
 
 ### A model disappeared or stopped working
 
-The GPT model IDs available to ChatGPT/Codex accounts can change. Run a direct smoke test, update your per-user model mapping, and check the current Codex release before assuming the translator is broken.
+The GPT model IDs available to ChatGPT/Codex accounts can change. Upgrade Codex, run `gptcode doctor`, and start a fresh session to refresh `/model`. A resumed session whose saved model disappeared is rejected rather than silently redirected. With `models.discovery: false`, update the explicit `models.picker` fallback list yourself.
 
 ### Inspect a failed translation
 

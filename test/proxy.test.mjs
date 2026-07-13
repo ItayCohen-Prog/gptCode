@@ -117,8 +117,26 @@ process.env.GPTCODE_PORT = '0';
 process.env.GPTCODE_TOKEN = 'test-proxy-token';
 process.env.GPTCODE_READY_NONCE = 'test-ready-nonce';
 process.env.GPTCODE_TEST_UPSTREAM_BASE_URL = `http://127.0.0.1:${mockPort}`;
+process.env.GPTCODE_CODEX_CLIENT_IDENTITY = JSON.stringify({
+  originator: 'codex_cli_rs',
+  userAgent: 'codex_cli_rs/0.144.1 (test)',
+});
 process.env.GPTCODE_MODEL = 'gpt-5.6-terra';
 process.env.GPTCODE_EFFORT = 'medium';
+process.env.GPTCODE_MODEL_CATALOG = JSON.stringify([
+  {
+    id: 'claude-gptcode-gpt-5.6-sol', displayName: 'GPT-5.6 Sol via gptCode',
+    model: 'gpt-5.6-sol', effort: 'high', supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+  },
+  {
+    id: 'claude-gptcode-gpt-5.6-terra', displayName: 'GPT-5.6 Terra via gptCode',
+    model: 'gpt-5.6-terra', effort: 'medium', supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+  },
+  {
+    id: 'claude-gptcode-gpt-5.6-luna', displayName: 'GPT-5.6 Luna via gptCode',
+    model: 'gpt-5.6-luna', effort: 'medium', supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+  },
+]);
 const { server } = await import('../src/server.mjs');
 if (!server.listening) await new Promise((resolve) => server.once('listening', resolve));
 proxyPort = server.address().port;
@@ -337,9 +355,49 @@ test('GET /v1/models returns truthful GPT picker rows with Claude-compatible IDs
   const { data } = await res.json();
   assert.deepEqual(
     data.map((m) => m.id),
-    ['claude-gptcode-opus-4-7-sol', 'claude-gptcode-sonnet-4-6-terra'],
+    ['claude-gptcode-gpt-5.6-terra', 'claude-gptcode-gpt-5.6-luna'],
   );
   assert.ok(data.every((m) => m.type === 'model' && m.display_name));
+});
+
+test('unknown gateway model IDs are rejected without reaching the upstream backend', async () => {
+  const before = lastUpstreamBody;
+  const response = await fetch(`${PROXY}/v1/messages`, {
+    method: 'POST',
+    headers: HEADERS,
+    body: JSON.stringify({
+      model: 'claude-gptcode-gpt-5.5',
+      max_tokens: 20,
+      messages: [{ role: 'user', content: 'must not be rerouted' }],
+    }),
+  });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error.message, /not available.*gpt-5\.5/);
+  assert.equal(lastUpstreamBody, before);
+});
+
+test('unsupported native effort is clamped to the closest catalog-supported level and reported truthfully', async () => {
+  const response = await fetch(`${PROXY}/v1/messages`, {
+    method: 'POST',
+    headers: HEADERS,
+    body: JSON.stringify({
+      model: 'claude-gptcode-gpt-5.6-luna',
+      max_tokens: 20,
+      output_config: { effort: 'max' },
+      messages: [{ role: 'user', content: 'clamp effort' }],
+    }),
+  });
+  assert.equal(response.status, 200);
+  await response.json();
+  assert.equal(lastUpstreamBody.model, 'gpt-5.6-luna');
+  assert.equal(lastUpstreamBody.reasoning.effort, 'xhigh');
+
+  const control = await fetch(`${PROXY}/control`, { headers: HEADERS }).then((res) => res.json());
+  assert.equal(control.effort, 'xhigh');
+  assert.deepEqual(
+    control.models.find((entry) => entry.model === 'gpt-5.6-luna').supportedEfforts,
+    ['low', 'medium', 'high', 'xhigh'],
+  );
 });
 
 test('internal effort-qualified background probes do not replace the main-turn status audit', async () => {
@@ -348,7 +406,7 @@ test('internal effort-qualified background probes do not replace the main-turn s
     method: 'POST',
     headers: HEADERS,
     body: JSON.stringify({
-      model: 'gpt-5.6-terra@low',
+      model: 'gpt-5.6-luna@low',
       max_tokens: 20,
       output_config: { effort: 'high' },
       messages: [{ role: 'user', content: 'background label' }],

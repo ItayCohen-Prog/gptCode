@@ -235,6 +235,12 @@ function buildTools(tools, warnings) {
     // (web_search_*, code_execution_*) have a versioned `type` and no
     // OpenAI equivalent we can round-trip — drop them.
     if (tool.input_schema) {
+      if (tool.input_schema.type !== 'object') {
+        throw new Error(
+          `non-object tool schema for ${tool.name} is not supported across the Claude/Responses tool boundary; ` +
+          'use a JSON Schema object at the root',
+        );
+      }
       out.push({
         type: 'function',
         name: tool.name,

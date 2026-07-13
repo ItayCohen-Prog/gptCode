@@ -36,12 +36,25 @@ export function resolveModel(modelId, config) {
     if (at > 0) {
       const name = modelId.slice(0, at);
       const effort = modelId.slice(at + 1);
-      if (EFFORTS.has(effort)) return { model: name, effort, explicitEffort: true };
-      return { model: modelId, effort: models.default.effort, explicitEffort: false };
+      if (EFFORTS.has(effort) && isAvailableModel(name, models)) {
+        return { model: name, effort, explicitEffort: true };
+      }
+      throw new Error(`unsupported or unavailable model id: ${modelId}`);
     }
-    const pickerTarget = models.picker?.find((entry) => entry.id === modelId || entry.model === modelId);
+    const pickerTarget = models.picker?.find((entry) =>
+      entry.id === modelId || entry.model === modelId || entry.aliases?.includes(modelId));
     if (pickerTarget) {
       return { model: pickerTarget.model, effort: pickerTarget.effort, explicitEffort: false };
+    }
+    // Claude's immutable Default row wraps an arbitrary custom model as
+    // `claude-${model}` (for example `claude-gpt-5.6-luna`). Treat it as the
+    // same catalog target instead of falling through to the global default.
+    if (modelId.startsWith('claude-gpt-')) {
+      const unwrapped = modelId.slice('claude-'.length);
+      const defaultRowTarget = models.picker?.find((entry) => entry.model === unwrapped);
+      if (defaultRowTarget) {
+        return { model: defaultRowTarget.model, effort: defaultRowTarget.effort, explicitEffort: false };
+      }
     }
     for (const [family, target] of Object.entries(models.families || {})) {
       if (modelId === family || modelId.includes(`-${family}-`)) {
@@ -49,10 +62,24 @@ export function resolveModel(modelId, config) {
       }
     }
     if (modelId.startsWith('gpt-') || /^o\d/.test(modelId)) {
-      return { model: modelId, effort: models.default.effort, explicitEffort: false };
+      if (isAvailableModel(modelId, models)) {
+        return { model: modelId, effort: models.default.effort, explicitEffort: false };
+      }
+      throw new Error(`GPT model is not available in the current Codex OAuth catalog: ${modelId}`);
     }
+    if (modelId.startsWith('claude-gptcode-gpt-')) {
+      const decoded = modelId.slice('claude-gptcode-'.length);
+      throw new Error(`GPT model is not available in the current Codex OAuth catalog: ${decoded}`);
+    }
+    throw new Error(`unsupported or unavailable model id: ${modelId}`);
   }
   return { model: models.default.model, effort: models.default.effort, explicitEffort: false };
+}
+
+function isAvailableModel(model, models) {
+  return models.picker?.some((entry) => entry.model === model)
+    || models.default?.model === model
+    || Object.values(models.families || {}).some((entry) => entry.model === model);
 }
 
 // Map an Anthropic extended-thinking budget to a reasoning effort tier.

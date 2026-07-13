@@ -86,6 +86,18 @@ test('structured output and strict tools map to Responses API contracts', () => 
   assert.equal(body.tools[0].strict, true);
 });
 
+test('non-object tool schemas fail clearly at the incompatible tool boundary', () => {
+  const scalarSchema = { type: 'string', const: 'OK' };
+  assert.throws(
+    () => toOpenAIRequest({
+      model: 'claude-opus-4-7',
+      messages: [{ role: 'user', content: 'return OK' }],
+      tools: [{ name: 'StructuredOutput', input_schema: scalarSchema, strict: true }],
+    }, config),
+    /non-object tool schema for StructuredOutput.*use a JSON Schema object at the root/,
+  );
+});
+
 test('bare Claude family aliases resolve before OpenAI o-series passthrough', () => {
   for (const alias of ['opus', 'claude-opus-4-7']) {
     const { body, resolved } = toOpenAIRequest({
@@ -104,6 +116,23 @@ test('gateway picker IDs resolve to their exact GPT targets before family matchi
   }, config);
   assert.equal(body.model, 'gpt-balanced');
   assert.equal(resolved.effort, 'medium');
+});
+
+test('unknown or stale gateway model IDs fail instead of falling back to another GPT model', () => {
+  assert.throws(
+    () => toOpenAIRequest({
+      model: 'claude-gptcode-gpt-5.5',
+      messages: [{ role: 'user', content: 'hello' }],
+    }, config),
+    /not available in the current Codex OAuth catalog: gpt-5\.5/,
+  );
+  assert.throws(
+    () => toOpenAIRequest({
+      model: 'claude-unknown-gateway-model',
+      messages: [{ role: 'user', content: 'hello' }],
+    }, config),
+    /unsupported or unavailable model id/,
+  );
 });
 
 test('system-role messages from Claude internal probes are folded into instructions', () => {

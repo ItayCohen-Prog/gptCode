@@ -1,20 +1,27 @@
 {
   "models": {
+    "discovery": true,
     "default": {
       "model": "gpt-5.6-sol",
       "effort": "medium"
     },
     "picker": [
       {
-        "id": "claude-gptcode-opus-4-7-sol",
+        "id": "claude-gptcode-gpt-5.6-sol",
         "displayName": "GPT-5.6 Sol via gptCode",
         "model": "gpt-5.6-sol",
         "effort": "high"
       },
       {
-        "id": "claude-gptcode-sonnet-4-6-terra",
+        "id": "claude-gptcode-gpt-5.6-terra",
         "displayName": "GPT-5.6 Terra via gptCode",
         "model": "gpt-5.6-terra",
+        "effort": "medium"
+      },
+      {
+        "id": "claude-gptcode-gpt-5.6-luna",
+        "displayName": "GPT-5.6 Luna via gptCode",
+        "model": "gpt-5.6-luna",
         "effort": "medium"
       }
     ],
@@ -28,7 +35,7 @@
         "effort": "medium"
       },
       "haiku": {
-        "model": "gpt-5.6-terra",
+        "model": "gpt-5.6-luna",
         "effort": "low"
       }
     }

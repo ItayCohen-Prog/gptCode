@@ -62,6 +62,7 @@ const aliases = {
   opus: process.env.ANTHROPIC_DEFAULT_OPUS_MODEL?.split('@')[0],
   sonnet: process.env.ANTHROPIC_DEFAULT_SONNET_MODEL?.split('@')[0],
   haiku: process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL?.split('@')[0],
+  ...parseAliases(process.env.GPTCODE_MODEL_ALIASES),
 };
 const { model, effort: effortRaw } = resolveStatusState(input, state, aliases);
 const effortLabel = effortRaw ? EFFORT_LABELS[effortRaw] ?? effortRaw : 'Auto';
@@ -80,3 +81,12 @@ const parts = color
   : ['gptCode', model, effortLabel, auth];
 if (dir) parts.push(color ? `${DIM}${dir}${RESET}` : dir);
 process.stdout.write(parts.join(sep));
+
+function parseAliases(value) {
+  try {
+    const parsed = JSON.parse(value || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}

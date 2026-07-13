@@ -28,6 +28,7 @@ const required = [
   'bin/gptcode.js',
   'src/server.mjs',
   'src/auth.mjs',
+  'src/models.mjs',
   'gptcode.config.example.json',
 ];
 const missing = required.filter((file) => !files.has(file));

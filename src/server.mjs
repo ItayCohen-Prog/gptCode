@@ -2,11 +2,15 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { loadConfig } from './config.mjs';
 import { resolveUpstream } from './auth.mjs';
+import { closestSupportedEffort, reconcileConfigWithCatalog } from './models.mjs';
 import { toOpenAIRequest } from './translate/request.mjs';
 import { toAnthropicResponse } from './translate/response.mjs';
 import { createStreamTranslator, createSSEParser } from './translate/stream.mjs';
 
 const config = loadConfig();
+const modelCatalog = readModelCatalog(config.models.picker);
+reconcileConfigWithCatalog(config, modelCatalog);
+config.models.picker = modelCatalog;
 const upstreamAuth = resolveUpstream(config);
 const PORT = Number(process.env.GPTCODE_PORT ?? 0);
 const HOST = '127.0.0.1';
@@ -22,16 +26,28 @@ if (!TOKEN) throw new Error('GPTCODE_TOKEN is required; start the proxy through 
 const EFFORT_LABELS = { low: 'Light', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Ultra', none: 'None' };
 
 // GPT models the ChatGPT-account Codex backend actually accepts (probed).
+const INITIAL_MODEL = process.env.GPTCODE_INITIAL_MODEL || config.models.default.model;
+
 const GPT_MODELS = [...new Map(
-  config.models.picker.map((entry) => [entry.model, { id: entry.model, display_name: entry.displayName }]),
+  modelCatalog.map((entry) => [entry.model, { id: entry.model, display_name: entry.displayName }]),
 ).values()];
 
-const DISCOVERY_MODELS = config.models.picker.map((entry) => ({
+// The active target is the native custom-model row so the startup card can use
+// its raw GPT ID. Gateway discovery supplies every other account model.
+const DISCOVERY_MODELS = modelCatalog.filter((entry) => entry.model !== INITIAL_MODEL).map((entry) => ({
   id: entry.id,
   display_name: entry.displayName,
+  description: entry.description,
 }));
 
-const INITIAL_MODEL = process.env.GPTCODE_INITIAL_MODEL || config.models.default.model;
+function readModelCatalog(fallback) {
+  try {
+    const parsed = JSON.parse(process.env.GPTCODE_MODEL_CATALOG || 'null');
+    return Array.isArray(parsed) && parsed.length ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 function effortLabel(canonical) {
   return canonical ? EFFORT_LABELS[canonical] ?? canonical : null;
@@ -253,6 +269,16 @@ async function handleMessages(req, res) {
     body.reasoning.effort = internalBackgroundEffort;
     resolved.effort = internalBackgroundEffort;
   }
+  const target = modelCatalog.find((entry) => entry.model === body.model);
+  if (target?.supportedEfforts?.length && !target.supportedEfforts.includes(body.reasoning.effort)) {
+    const requestedEffort = body.reasoning.effort;
+    const effectiveEffort = closestSupportedEffort(requestedEffort, target.supportedEfforts);
+    body.reasoning.effort = effectiveEffort;
+    resolved.effort = effectiveEffort;
+    warnings.push(
+      `${body.model} does not offer ${requestedEffort}; using its highest compatible effort ${effectiveEffort}`,
+    );
+  }
   if (warnings.length && DEBUG) log('warnings:', [...new Set(warnings)].join('; '));
   if (process.env.GPTCODE_DUMP) {
     const { writeFileSync, mkdirSync } = await import('node:fs');
@@ -415,12 +441,13 @@ function handleModels(res) {
     data: DISCOVERY_MODELS.map((m) => ({
       id: m.id,
       display_name: m.display_name,
+      description: m.description,
       created_at: now,
       type: 'model',
     })),
     has_more: false,
-    first_id: DISCOVERY_MODELS[0].id,
-    last_id: DISCOVERY_MODELS[DISCOVERY_MODELS.length - 1].id,
+    first_id: DISCOVERY_MODELS[0]?.id ?? null,
+    last_id: DISCOVERY_MODELS.at(-1)?.id ?? null,
   });
 }
 
@@ -439,7 +466,8 @@ function controlState() {
     reasoning: observedEffort ? `${effortLabel(observedEffort)} (native /effort)` : 'Auto (follows native /effort)',
     effort: observedEffort ?? 'auto',
     model: observedModel,
-    models: GPT_MODELS.map((m) => m.id),
+    models: modelCatalog.map(({ model, supportedEfforts }) => ({ model, supportedEfforts })),
+    availableModels: GPT_MODELS.map((m) => m.id),
     latestSubagent,
     subagentPolicy: config.subagent.force ? 'fixed' : 'inherit',
   };

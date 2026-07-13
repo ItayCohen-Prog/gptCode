@@ -41,12 +41,17 @@ function writeAuth(expiresInSeconds, marker = 'one') {
 }
 
 const config = { upstream: { authTimeoutMs: 1000 } };
+const testIdentity = async () => ({
+  originator: 'codex_cli_rs',
+  userAgent: 'codex_cli_rs/0.144.1 (test)',
+});
+const resolveTestUpstream = (options = {}) => resolveUpstream(config, { identityProvider: testIdentity, ...options });
 
 test('uses only Codex OAuth even when OPENAI_API_KEY is present', async () => {
   writeAuth(3600);
   process.env.OPENAI_API_KEY = 'sk-must-be-ignored';
   let refreshCalls = 0;
-  const provider = resolveUpstream(config, { refresh: async () => refreshCalls++ });
+  const provider = resolveTestUpstream({ refresh: async () => refreshCalls++ });
   assert.equal(provider.kind, 'codex-oauth');
   assert.equal(provider.baseUrl, 'https://chatgpt.com/backend-api/codex');
   assert.equal(provider.streamOnly, true);
@@ -55,7 +60,11 @@ test('uses only Codex OAuth even when OPENAI_API_KEY is present', async () => {
   const headers = await provider.headers();
   assert.match(headers.authorization, /^Bearer /);
   assert.equal(headers['chatgpt-account-id'], 'acct-123');
-  assert.equal(headers.originator, 'gptcode');
+  assert.equal(headers.originator, 'codex_cli_rs');
+  assert.equal(headers['User-Agent'], 'codex_cli_rs/0.144.1 (test)');
+  assert.equal(headers['x-gptcode-version'], '1.1.0');
+  assert.ok(headers['session-id']);
+  assert.equal(headers['thread-id'], headers['session-id']);
   assert.equal(refreshCalls, 0);
   assert.ok(!headers.authorization.includes('sk-must-be-ignored'));
 });
@@ -63,13 +72,13 @@ test('uses only Codex OAuth even when OPENAI_API_KEY is present', async () => {
 test('never falls back to an API key when Codex OAuth is missing', () => {
   fs.rmSync(codexAuthFile(), { force: true });
   process.env.OPENAI_API_KEY = 'sk-still-ignored';
-  assert.throws(() => resolveUpstream(config), /Codex OAuth is not available/);
+  assert.throws(() => resolveTestUpstream(), /Codex OAuth is not available/);
 });
 
 test('fresh access-token reads are byte-for-byte non-mutating', async () => {
   writeAuth(3600, 'preserve-me');
   const before = fs.readFileSync(codexAuthFile());
-  const provider = resolveUpstream(config, { refresh: async () => assert.fail('refresh should not run') });
+  const provider = resolveTestUpstream({ refresh: async () => assert.fail('refresh should not run') });
   await provider.headers();
   const after = fs.readFileSync(codexAuthFile());
   assert.deepEqual(after, before);
@@ -78,7 +87,7 @@ test('fresh access-token reads are byte-for-byte non-mutating', async () => {
 test('expired access delegates refresh and rereads the Codex-owned result', async () => {
   writeAuth(-30, 'expired');
   let refreshCalls = 0;
-  const provider = resolveUpstream(config, {
+  const provider = resolveTestUpstream({
     refresh: async () => {
       refreshCalls++;
       writeAuth(3600, 'refreshed-by-codex-fixture');
@@ -92,7 +101,7 @@ test('expired access delegates refresh and rereads the Codex-owned result', asyn
 test('401 force refresh is deduplicated across concurrent requests', async () => {
   writeAuth(3600, 'before-force');
   let refreshCalls = 0;
-  const provider = resolveUpstream(config, {
+  const provider = resolveTestUpstream({
     refresh: async () => {
       refreshCalls++;
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -105,7 +114,7 @@ test('401 force refresh is deduplicated across concurrent requests', async () =>
 
 test('Codex backend request adjustments are OAuth-specific', () => {
   writeAuth(3600);
-  const provider = resolveUpstream(config);
+  const provider = resolveTestUpstream();
   const body = { stream: false, store: true, max_output_tokens: 123 };
   provider.adjustBody(body);
   assert.deepEqual(body, { stream: true, store: false });
@@ -114,18 +123,24 @@ test('Codex backend request adjustments are OAuth-specific', () => {
 test('OAuth readiness is verified against the Codex backend without generation', async () => {
   writeAuth(3600);
   let requestedUrl;
-  const provider = resolveUpstream(config, {
+  const provider = resolveTestUpstream({
     fetchImpl: async (url, options) => {
       requestedUrl = url;
       assert.match(options.headers.authorization, /^Bearer /);
-      return { ok: true, status: 200, body: { cancel: async () => {} } };
+      return {
+        ok: true,
+        status: 200,
+        body: { cancel: async () => {} },
+        json: async () => ({ models: [{ slug: 'gpt-test' }] }),
+      };
     },
   });
   const access = await provider.validate();
   assert.equal(access.plan, 'pro');
+  assert.deepEqual(access.models, [{ slug: 'gpt-test' }]);
   assert.match(requestedUrl, /\/models\?client_version=/);
 
-  const rejected = resolveUpstream(config, {
+  const rejected = resolveTestUpstream({
     fetchImpl: async () => ({ ok: false, status: 401, body: { cancel: async () => {} } }),
   });
   await assert.rejects(rejected.validate(), /rejected by the Codex backend \(HTTP 401\)/);
@@ -135,7 +150,7 @@ test('expired CODEX_ACCESS_TOKEN fails clearly instead of attempting managed ref
   process.env.CODEX_ACCESS_TOKEN = fakeJwt({ exp: Math.floor(Date.now() / 1000) - 10 });
   let refreshCalls = 0;
   try {
-    const provider = resolveUpstream(config, { refresh: async () => refreshCalls++ });
+    const provider = resolveTestUpstream({ refresh: async () => refreshCalls++ });
     await assert.rejects(provider.ensureFresh(), /CODEX_ACCESS_TOKEN is expired/);
     assert.equal(refreshCalls, 0);
   } finally {
@@ -181,7 +196,7 @@ test('test upstream override is restricted to loopback', () => {
   try {
     process.env.NODE_ENV = 'test';
     process.env.GPTCODE_TEST_UPSTREAM_BASE_URL = 'https://attacker.example';
-    assert.throws(() => resolveUpstream(config), /restricted to loopback/);
+    assert.throws(() => resolveTestUpstream(), /restricted to loopback/);
   } finally {
     if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = previousNodeEnv;

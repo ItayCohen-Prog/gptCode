@@ -2,6 +2,27 @@
 
 All notable changes to this project are documented here. The format follows Keep a Changelog and releases use Semantic Versioning.
 
+## [1.1.0] - 2026-07-13
+
+### Added
+
+- Account-aware native `/model` discovery for every visible GPT model in the current Codex OAuth catalog, including GPT-5.6 Luna and older/specialized GPT choices when available.
+- Model-specific supported-effort metadata, effective-effort status reporting, and startup reconciliation for default, family, and forced-worker routes.
+
+### Changed
+
+- Native `/model`, `/effort`, and `/status` plus the gptCode footer are the single interactive UX; the former two-row/Fable presentation is retained only as a legacy settings migration.
+- Unsupported effort choices are clamped to the closest model-supported level instead of failing later at the backend.
+- Backend requests use the public identity reported by the installed Codex app-server for subscription-model compatibility and also identify gptCode with `x-gptcode-version`.
+- The isolated Claude child explicitly disables telemetry, error reporting, Agent View, and its auto-updater while retaining the gateway request required for model discovery.
+
+### Fixed
+
+- GPT-5.6 Luna no longer fails because the proxy advertised an unrelated client identity.
+- Non-object tool schemas now fail locally with an actionable compatibility error instead of reaching the backend or entering a misleading retry path; object-root Workflow schemas remain supported.
+- Resumed sessions tolerate malformed trailing journal lines and reject missing models instead of silently switching targets.
+- Unknown gateway IDs fail locally, one-model catalogs return an empty discovery page, and removed family/forced-worker targets are validated before launch.
+
 ## [1.0.4] - 2026-07-13
 
 ### Changed

@@ -2,11 +2,59 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 const CHATGPT_CODEX_BASE = 'https://chatgpt.com/backend-api/codex';
-const USER_AGENT = 'gptcode/1.0.3 (Codex OAuth broker)';
 const REFRESH_SKEW_SECONDS = 300;
+
+function codexCommand() {
+  const requested = process.env.GPTCODE_CODEX_BIN || 'codex';
+  if (process.platform !== 'win32' || /\.exe$/i.test(requested)) {
+    return { command: requested, shell: false };
+  }
+  // Prefer a directly spawned native Codex executable. npm's .cmd/.ps1 shims
+  // otherwise leave a shell between gptCode and the process that owns SQLite.
+  const located = spawnSync('where.exe', [requested], { encoding: 'utf8', windowsHide: true });
+  const locations = located.status === 0
+    ? located.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+    : [];
+  let native = null;
+  for (const shim of locations.filter((line) => /\.cmd$/i.test(line))) {
+    const packages = path.join(path.dirname(shim), 'node_modules', '@openai', 'codex', 'node_modules', '@openai');
+    try {
+      for (const name of fs.readdirSync(packages)) {
+        if (!name.startsWith('codex-win32-')) continue;
+        const vendor = path.join(packages, name, 'vendor');
+        for (const target of fs.readdirSync(vendor)) {
+          const candidate = path.join(vendor, target, 'bin', 'codex.exe');
+          if (fs.existsSync(candidate)) {
+            native = candidate;
+            break;
+          }
+        }
+        if (native) break;
+      }
+    } catch {}
+    if (native) break;
+  }
+  return native ? { command: native, shell: false } : { command: requested, shell: true };
+}
+
+function stopOwnedProcessTree(child) {
+  if (!child.pid || child.exitCode !== null) return;
+  if (process.platform === 'win32') {
+    const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
+      stdio: 'ignore', windowsHide: true,
+    });
+    killer.on('error', () => {});
+    return;
+  }
+  child.kill('SIGTERM');
+  const hardKill = setTimeout(() => {
+    if (child.exitCode === null) child.kill('SIGKILL');
+  }, 1_000);
+  hardKill.unref?.();
+}
 
 export function codexHome() {
   return process.env.GPTCODE_CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
@@ -65,7 +113,12 @@ export function readCodexAccess() {
   };
 }
 
-export function resolveUpstream(config, { refresh = refreshViaCodex, fetchImpl = fetch, baseUrl = safeTestBaseUrl() ?? CHATGPT_CODEX_BASE } = {}) {
+export function resolveUpstream(config, {
+  refresh = refreshViaCodex,
+  fetchImpl = fetch,
+  baseUrl = safeTestBaseUrl() ?? CHATGPT_CODEX_BASE,
+  identityProvider = readCodexClientIdentity,
+} = {}) {
   const initial = readCodexAccess();
   if (!initial) {
     throw new Error("Codex OAuth is not available. Run 'codex login' first; gptCode does not use API keys.");
@@ -73,6 +126,7 @@ export function resolveUpstream(config, { refresh = refreshViaCodex, fetchImpl =
 
   const sessionId = crypto.randomUUID();
   let refreshing = null;
+  let clientIdentity = readClientIdentityEnvironment();
 
   async function currentAccess(force = false) {
     let access = readCodexAccess();
@@ -105,6 +159,10 @@ export function resolveUpstream(config, { refresh = refreshViaCodex, fetchImpl =
     return access;
   }
 
+  async function currentClientIdentity() {
+    return clientIdentity ??= identityProvider({ timeoutMs: config.upstream.authTimeoutMs });
+  }
+
   return {
     kind: 'codex-oauth',
     label: `Codex OAuth${initial.plan ? ` (${initial.plan})` : ''}`,
@@ -125,21 +183,31 @@ export function resolveUpstream(config, { refresh = refreshViaCodex, fetchImpl =
       } catch (error) {
         throw new Error(`cannot validate Codex OAuth with the Codex backend: ${error.message}`);
       }
-      await response.body?.cancel?.().catch(() => {});
       if (!response.ok) {
+        await response.body?.cancel?.().catch(() => {});
         throw new Error(`Codex OAuth was rejected by the Codex backend (HTTP ${response.status}); run 'codex login' again.`);
       }
-      return access;
+      const payload = typeof response.json === 'function' ? await response.json().catch(() => ({})) : {};
+      return {
+        ...access,
+        models: Array.isArray(payload.models) ? payload.models : [],
+        clientIdentity: await currentClientIdentity(),
+      };
     },
     async headers(force = false) {
-      const access = await currentAccess(force);
+      const [access, client] = await Promise.all([
+        currentAccess(force),
+        currentClientIdentity(),
+      ]);
       return {
         authorization: `Bearer ${access.accessToken}`,
         ...(access.accountId ? { 'chatgpt-account-id': access.accountId } : {}),
         'OpenAI-Beta': 'responses=experimental',
-        originator: 'gptcode',
-        'User-Agent': USER_AGENT,
-        session_id: sessionId,
+        originator: client.originator,
+        'User-Agent': client.userAgent,
+        'x-gptcode-version': '1.1.0',
+        'session-id': sessionId,
+        'thread-id': sessionId,
       };
     },
     async forceRefresh() {
@@ -154,30 +222,150 @@ export function resolveUpstream(config, { refresh = refreshViaCodex, fetchImpl =
   };
 }
 
+function readClientIdentityEnvironment() {
+  try {
+    const parsed = JSON.parse(process.env.GPTCODE_CODEX_CLIENT_IDENTITY || 'null');
+    return typeof parsed?.originator === 'string' && typeof parsed?.userAgent === 'string'
+      ? { originator: parsed.originator, userAgent: parsed.userAgent }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+// The ChatGPT Codex backend can gate newly rolled-out models by the installed
+// Codex client's identity. Ask Codex for that identity instead of hardcoding a
+// CLI/Desktop label; this keeps model access aligned with the user's own Codex
+// installation and environment.
+export function readCodexClientIdentity({ timeoutMs = 20_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const { command, shell } = codexCommand();
+    const child = spawn(command, ['app-server', '--stdio'], {
+      env: codexRefreshEnvironment(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      shell,
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let finishing = false;
+    const timer = setTimeout(() => finish(new Error('Codex client identity lookup timed out')), timeoutMs);
+
+    function finish(error, identity) {
+      if (finishing || settled) return;
+      finishing = true;
+      clearTimeout(timer);
+      child.stdin?.end();
+      let forceTimer;
+      let exitTimer;
+      const complete = (exitError = null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(forceTimer);
+        clearTimeout(exitTimer);
+        if (exitError && !error) error = exitError;
+        if (error) reject(error);
+        else resolve(identity);
+      };
+      if (child.exitCode !== null) return complete();
+      child.once('exit', () => complete());
+      forceTimer = setTimeout(() => {
+        stopOwnedProcessTree(child);
+        exitTimer = setTimeout(() => complete(new Error('Codex client identity process did not exit after termination')), 5_000);
+        exitTimer.unref?.();
+      }, 750);
+      forceTimer.unref?.();
+    }
+
+    function handleLine(line) {
+      if (!line.trim()) return;
+      let message;
+      try { message = JSON.parse(line); } catch { return; }
+      if (message.id !== 1) return;
+      if (message.error) return finish(new Error(`Codex client identity lookup failed: ${message.error.message}`));
+      const userAgent = message.result?.userAgent ?? message.result?.user_agent;
+      const originator = typeof userAgent === 'string' ? userAgent.split('/')[0]?.trim() : '';
+      if (!userAgent || !originator) {
+        return finish(new Error('Codex client identity lookup returned no user agent; upgrade Codex CLI and retry'));
+      }
+      finish(null, { originator, userAgent });
+    }
+
+    child.once('spawn', () => {
+      child.stdin.write(`${JSON.stringify({
+        method: 'initialize',
+        id: 1,
+        params: {
+          clientInfo: {
+            // This documented non-originating probe leaves Codex's own
+            // process identity intact and returns it in the response.
+            name: 'codex_app_server_daemon',
+            title: 'gptCode Codex Identity Probe',
+            version: '1.1.0',
+          },
+          capabilities: { optOutNotificationMethods: ['account/updated'] },
+        },
+      })}\n`);
+    });
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+      let newline;
+      while ((newline = stdout.indexOf('\n')) !== -1) {
+        const line = stdout.slice(0, newline).replace(/\r$/, '');
+        stdout = stdout.slice(newline + 1);
+        handleLine(line);
+      }
+    });
+    child.stderr.on('data', (chunk) => { stderr = (stderr + chunk.toString('utf8')).slice(-2000); });
+    child.once('error', (error) => finish(new Error(`Cannot launch Codex CLI: ${error.message}`)));
+    child.once('exit', (code) => {
+      if (!finishing && !settled) finish(new Error(`Codex app-server exited before reporting its client identity (code ${code})${stderr ? `: ${stderr.trim()}` : ''}`));
+    });
+  });
+}
+
 export function refreshViaCodex({ timeoutMs = 20_000 } = {}) {
   return new Promise((resolve, reject) => {
-    const command = process.env.GPTCODE_CODEX_BIN || 'codex';
+    const { command, shell } = codexCommand();
     const childEnv = codexRefreshEnvironment();
     const child = spawn(command, ['app-server', '--stdio'], {
       env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      shell: process.platform === 'win32',
+      shell,
     });
     let stdout = '';
     let stderr = '';
     let settled = false;
+    let finishing = false;
 
     const timer = setTimeout(() => finish(new Error('Codex OAuth refresh timed out')), timeoutMs);
 
     function finish(error) {
-      if (settled) return;
-      settled = true;
+      if (finishing || settled) return;
+      finishing = true;
       clearTimeout(timer);
       child.stdin?.end();
-      child.kill();
-      if (error) reject(error);
-      else resolve();
+      let forceTimer;
+      let exitTimer;
+      const complete = (exitError = null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(forceTimer);
+        clearTimeout(exitTimer);
+        if (exitError && !error) error = exitError;
+        if (error) reject(error);
+        else resolve();
+      };
+      if (child.exitCode !== null) return complete();
+      child.once('exit', () => complete());
+      forceTimer = setTimeout(() => {
+        stopOwnedProcessTree(child);
+        exitTimer = setTimeout(() => complete(new Error('Codex OAuth refresh process did not exit after termination')), 5_000);
+        exitTimer.unref?.();
+      }, 750);
+      forceTimer.unref?.();
     }
 
     function send(message) {
@@ -207,7 +395,7 @@ export function refreshViaCodex({ timeoutMs = 20_000 } = {}) {
         method: 'initialize',
         id: 1,
         params: {
-          clientInfo: { name: 'gptcode', title: 'gptCode OAuth Broker', version: '1.0.3' },
+          clientInfo: { name: 'gptcode', title: 'gptCode OAuth Broker', version: '1.1.0' },
           capabilities: { optOutNotificationMethods: ['account/updated'] },
         },
       });
@@ -226,7 +414,7 @@ export function refreshViaCodex({ timeoutMs = 20_000 } = {}) {
     });
     child.once('error', (error) => finish(new Error(`Cannot launch Codex CLI: ${error.message}`)));
     child.once('exit', (code) => {
-      if (!settled) {
+      if (!finishing && !settled) {
         finish(new Error(`Codex app-server exited before refreshing OAuth (code ${code})${stderr ? `: ${stderr.trim()}` : ''}`));
       }
     });

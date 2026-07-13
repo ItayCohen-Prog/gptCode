@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, defaultConfigPath } from '../src/config.mjs';
 import { readCodexAccess, resolveUpstream } from '../src/auth.mjs';
+import { reconcileConfigWithCatalog, resolveModelCatalog } from '../src/models.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PACKAGE = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -69,7 +70,7 @@ Usage:
   gptcode serve [--port PORT]      Run only the local translation proxy
 
 Interactive controls:
-  /model                           Choose Sol or Terra in Claude's native menu
+  /model                           Choose every GPT model available to Codex OAuth
   /effort                          Choose auto/low/medium/high/xhigh/max/Ultracode
   /status                          Show native session, GPT model, and connection status
 
@@ -91,13 +92,17 @@ async function launchClaude() {
   const claudeCheck = checkClaudeVersion();
   if (!claudeCheck.ok) throw new Error(claudeCheck.detail);
   const auth = resolveUpstream(config);
-  await auth.validate();
+  const validation = await auth.validate();
+  const modelCatalog = resolveModelCatalog(config, validation.models);
+  reconcileConfigWithCatalog(config, modelCatalog);
   normalizePersistedPickerAlias(config);
-  const resumedModel = sessionModelForResume(config, parsed);
-  const selectedModel = resumedModel || resolveSelectedModel(config, parsed);
+  const resumedModel = sessionModelForResume(config, parsed, process.cwd(), modelCatalog);
+  if (resumedModel && !modelCatalog.some((entry) => entry.model === resumedModel)) {
+    throw new Error(`Saved session model "${resumedModel}" is no longer available in the current Codex OAuth model catalog`);
+  }
+  const selectedModel = resumedModel || resolveSelectedModel(config, parsed, modelCatalog);
   parsed.resumedModel = resumedModel;
   parsed.resolvedModel = selectedModel;
-  rememberPickerAliases(config, selectedModel);
 
   ensurePrivateDirectory(config.home);
   ensurePrivateDirectory(config.claudeHome);
@@ -111,6 +116,8 @@ async function launchClaude() {
     port: 0,
     config,
     initialModel: selectedModel,
+    modelCatalog,
+    clientIdentity: validation.clientIdentity,
   });
   let settingsFile;
   let claude;
@@ -131,9 +138,15 @@ async function launchClaude() {
   process.once('SIGTERM', onSignal);
 
   try {
-    const sessionSettings = buildSessionSettings(config, parsed.userSettings, selectedModel, shouldPreserveResumedModel(parsed));
+    const sessionSettings = buildSessionSettings(
+      config,
+      parsed.userSettings,
+      selectedModel,
+      shouldPreserveResumedModel(parsed),
+      modelCatalog,
+    );
     settingsFile = writeSessionSettings(config, sessionSettings);
-    const env = buildClaudeEnvironment(config, proxy.port, token, parsed);
+    const env = buildClaudeEnvironment(config, proxy.port, token, parsed, modelCatalog);
     const args = ['--settings', settingsFile];
     if (parsed.clean) args.push('--setting-sources', 'user', '--strict-mcp-config');
     const impliedEffort = familyEffort(config, parsed);
@@ -205,7 +218,7 @@ function shouldPreserveResumedModel(parsed) {
     arg === '--resume' || arg === '-r' || arg.startsWith('--resume=') || arg === '--continue' || arg === '-c');
 }
 
-function sessionModelForResume(config, parsed, cwd = process.cwd()) {
+function sessionModelForResume(config, parsed, cwd = process.cwd(), modelCatalog = config.models.picker) {
   if (parsed.gptModel || parsed.claudeModel) return null;
   let sessionId = null;
   for (let index = 0; index < parsed.claudeArgs.length; index++) {
@@ -230,13 +243,25 @@ function sessionModelForResume(config, parsed, cwd = process.cwd()) {
   try {
     const lines = fs.readFileSync(file, 'utf8').trimEnd().split(/\r?\n/).reverse();
     for (const line of lines) {
-      const model = JSON.parse(line)?.message?.model;
+      let model;
+      try {
+        model = JSON.parse(line)?.message?.model;
+      } catch {
+        continue;
+      }
       if (typeof model !== 'string') continue;
       if (model.startsWith('gpt-') || /^o\d/.test(model)) {
         return model.replace(/@(?:none|low|medium|high|xhigh|max)$/, '');
       }
-      const picker = config.models.picker?.find((entry) => entry.id === model || entry.model === model);
+      const picker = modelCatalog?.find((entry) =>
+        entry.id === model || entry.model === model || entry.aliases?.includes(model));
       if (picker) return picker.model;
+      if (model.startsWith('claude-gpt-')) {
+        return model.slice('claude-'.length);
+      }
+      if (model.startsWith('claude-gptcode-gpt-')) {
+        return model.slice('claude-gptcode-'.length);
+      }
       for (const [family, target] of Object.entries(config.models.families || {})) {
         if (model === family || model.includes(`-${family}-`)) return target.model;
       }
@@ -268,22 +293,29 @@ function readSettings(value) {
   }
 }
 
-function buildSessionSettings(config, userSettings, modelOverride = null, preserveResumedModel = false) {
+function buildSessionSettings(
+  config,
+  userSettings,
+  modelOverride = null,
+  preserveResumedModel = false,
+  modelCatalog = config.models.picker,
+) {
   const statuslinePath = path.join(ROOT, 'src', 'statusline.mjs').replace(/\\/g, '/');
   const defaultTarget = config.models.families[config.launcher.defaultFamily] ?? config.models.default;
   const requestedModel = modelOverride || userSettings?.model || defaultTarget.model;
   const selectedModel = config.models.families[requestedModel]?.model ?? requestedModel;
-  // Claude supports one arbitrary custom row. Keep the selected GPT as that
-  // row and render the other target through a dynamically renamed Fable alias.
-  // The raw alternate target is required for Claude to accept the repinned
-  // alias. Hidden background families use effort-qualified IDs so they do not
-  // expand into duplicate rows for the same target.
-  const alternate = config.models.picker?.find((entry) => entry.model !== selectedModel);
-  const availableModels = [...new Set([selectedModel, alternate?.model, ...(alternate ? ['fable'] : [])].filter(Boolean))];
+  // The active target is Claude's truthful custom row, which lets the startup
+  // card show the raw GPT ID immediately. Every other account model comes from
+  // authenticated gateway discovery.
+  const visibleSessionModel = selectedModel;
+  const availableModels = [
+    selectedModel,
+    ...modelCatalog.filter((entry) => entry.model !== selectedModel).map((entry) => entry.id),
+  ];
   const generated = {
     // Select the real GPT ID. Starting from the `opus` alias makes Claude Code
     // report a Claude model in its startup card even though the proxy routes GPT.
-    ...(preserveResumedModel ? {} : { model: selectedModel }),
+    ...(preserveResumedModel ? {} : { model: visibleSessionModel }),
     availableModels,
     enforceAvailableModels: true,
     ...(config.launcher.statusLine === false
@@ -295,7 +327,7 @@ function buildSessionSettings(config, userSettings, modelOverride = null, preser
   // Claude's built-in "Default" entry cannot restore a misleading Claude label.
   const protectedSettings = { ...merged, availableModels, enforceAvailableModels: true };
   if (preserveResumedModel) delete protectedSettings.model;
-  else protectedSettings.model = selectedModel;
+  else protectedSettings.model = visibleSessionModel;
   return protectedSettings;
 }
 
@@ -320,55 +352,60 @@ function scavengeRuntimeSettings(config, now = Date.now()) {
   }
 }
 
-function buildClaudeEnvironment(config, port, token, parsed) {
+function buildClaudeEnvironment(config, port, token, parsed, modelCatalog = config.models.picker) {
   const env = { ...process.env, ...config.launcher.env };
   for (const name of RESERVED_PROVIDER_ENV) delete env[name];
   const opus = config.models.families.opus;
   const sonnet = config.models.families.sonnet;
   const haiku = config.models.families.haiku;
-  const selectedModel = parsed.resolvedModel || resolveSelectedModel(config, parsed);
-  const alternate = config.models.picker?.find((entry) => entry.model !== selectedModel) ?? opus;
-  const capabilities = 'effort,xhigh_effort,max_effort,thinking,adaptive_thinking,interleaved_thinking';
+  const selectedModel = parsed.resolvedModel || resolveSelectedModel(config, parsed, modelCatalog);
+  const selectedEntry = modelCatalog.find((entry) => entry.model === selectedModel);
+  const capabilities = modelCapabilities(selectedEntry);
+  const familyCapabilities = 'effort,xhigh_effort,max_effort,thinking,adaptive_thinking,interleaved_thinking';
   Object.assign(env, {
     CLAUDE_CONFIG_DIR: config.claudeHome,
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
     ANTHROPIC_AUTH_TOKEN: token,
     ANTHROPIC_CUSTOM_MODEL_OPTION: selectedModel,
-    ANTHROPIC_CUSTOM_MODEL_OPTION_NAME: modelDisplayName(selectedModel, config),
-    ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION: 'GPT model routed through Codex OAuth by gptCode',
+    ANTHROPIC_CUSTOM_MODEL_OPTION_NAME: modelDisplayName(selectedModel, config, modelCatalog),
+    ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION: selectedEntry?.description || 'GPT model routed through Codex OAuth by gptCode',
     ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES: capabilities,
     ANTHROPIC_DEFAULT_OPUS_MODEL: `${opus.model}@${opus.effort}`,
-    ANTHROPIC_DEFAULT_OPUS_MODEL_NAME: modelDisplayName(opus.model, config),
+    ANTHROPIC_DEFAULT_OPUS_MODEL_NAME: modelDisplayName(opus.model, config, modelCatalog),
     ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION: 'Frontier GPT model routed through Codex OAuth by gptCode',
-    ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES: capabilities,
-    ANTHROPIC_DEFAULT_FABLE_MODEL: alternate.model,
-    ANTHROPIC_DEFAULT_FABLE_MODEL_NAME: alternate.displayName ?? modelDisplayName(alternate.model, config),
-    ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION: 'Alternate GPT model routed through Codex OAuth by gptCode',
-    ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES: capabilities,
+    ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES: familyCapabilities,
     ANTHROPIC_DEFAULT_SONNET_MODEL: `${sonnet.model}@${sonnet.effort}`,
-    ANTHROPIC_DEFAULT_SONNET_MODEL_NAME: modelDisplayName(sonnet.model, config),
+    ANTHROPIC_DEFAULT_SONNET_MODEL_NAME: modelDisplayName(sonnet.model, config, modelCatalog),
     ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION: 'Balanced GPT model routed through Codex OAuth by gptCode',
-    ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES: capabilities,
+    ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES: familyCapabilities,
     ANTHROPIC_DEFAULT_HAIKU_MODEL: `${haiku.model}@${haiku.effort}`,
-    ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME: modelDisplayName(haiku.model, config),
+    ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME: modelDisplayName(haiku.model, config, modelCatalog),
     ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION: 'Fast GPT configuration routed through Codex OAuth by gptCode',
-    ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES: capabilities,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES: familyCapabilities,
     API_TIMEOUT_MS: String(config.upstream.timeoutMs),
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1',
     CLAUDE_CODE_DISABLE_AGENT_VIEW: '1',
     DISABLE_TELEMETRY: '1',
     DISABLE_ERROR_REPORTING: '1',
+    DISABLE_AUTOUPDATER: '1',
     ENABLE_TOOL_SEARCH: config.launcher.enableToolSearch === false ? 'false' : 'true',
     GPTCODE_STATUS_AUTH: 'Codex OAuth',
+    GPTCODE_MODEL_ALIASES: JSON.stringify(Object.fromEntries(modelCatalog.flatMap((entry) => [
+      [entry.id, entry.model],
+      [`claude-${entry.model}`, entry.model],
+      ...(entry.aliases || []).map((alias) => [alias, entry.model]),
+    ]))),
   });
-  // Keep resumed sessions on their saved model unless this launch explicitly
-  // selected one. Claude documents ANTHROPIC_MODEL as a resume override.
-  if (parsed.gptModel || parsed.claudeModel || parsed.resumedModel) env.ANTHROPIC_MODEL = selectedModel;
+  // Resume bypasses the temporary setting's model, so restore the transcript's
+  // route through Claude's documented resume override. Fresh explicit choices
+  // already live in the isolated settings file; exporting ANTHROPIC_MODEL as
+  // well makes Claude replace a discovered gateway row with Default.
+  if (parsed.resumedModel) env.ANTHROPIC_MODEL = selectedModel;
   if (config.subagent.force) env.CLAUDE_CODE_SUBAGENT_MODEL = config.subagent.model;
   return env;
 }
 
-function resolveSelectedModel(config, parsed = {}) {
+function resolveSelectedModel(config, parsed = {}, modelCatalog = config.models.picker) {
   const defaultTarget = config.models.families[config.launcher.defaultFamily] ?? config.models.default;
   const explicit =
     parsed.gptModel ||
@@ -383,8 +420,20 @@ function resolveSelectedModel(config, parsed = {}) {
   if (requested === 'fable') {
     return savedFableTarget(config, defaultTarget.model);
   }
-  const resolved = config.models.families[requested]?.model ?? requested;
-  return resolved.replace(/@(?:none|low|medium|high|xhigh|max)$/, '');
+  const picker = modelCatalog?.find((entry) =>
+    entry.id === requested || entry.model === requested || entry.aliases?.includes(requested));
+  if (picker) return picker.model;
+  if (requested.startsWith('claude-gpt-')) {
+    const unwrapped = requested.slice('claude-'.length);
+    if (modelCatalog?.some((entry) => entry.model === unwrapped)) return unwrapped;
+  }
+  const resolved = (config.models.families[requested]?.model ?? requested)
+    .replace(/@(?:none|low|medium|high|xhigh|max)$/, '');
+  if (modelCatalog?.length && !modelCatalog.some((entry) => entry.model === resolved)) {
+    const source = explicit ? 'Requested' : persisted ? 'Saved' : 'Default';
+    throw new Error(`${source} GPT model "${resolved}" is not available in the current Codex OAuth model catalog`);
+  }
+  return resolved;
 }
 
 function readPersistedClaudeModel(config) {
@@ -439,14 +488,29 @@ function normalizePersistedPickerAlias(config) {
   }
 }
 
-function modelDisplayName(model, config = null) {
-  const configured = config?.models?.picker?.find((entry) => entry.model === model)?.displayName;
+function modelDisplayName(model, config = null, modelCatalog = config?.models?.picker) {
+  const configured = modelCatalog?.find((entry) => entry.model === model)?.displayName;
   if (configured) return configured;
   const known = {
     'gpt-5.6-sol': 'GPT-5.6 Sol via gptCode',
     'gpt-5.6-terra': 'GPT-5.6 Terra via gptCode',
   };
   return known[model] ?? `${model} via gptCode`;
+}
+
+function modelCapabilities(entry) {
+  const configuredEfforts = entry?.supportedEfforts;
+  const efforts = new Set(configuredEfforts?.length
+    ? configuredEfforts
+    : ['low', 'medium', 'high', 'xhigh', 'max']);
+  return [
+    efforts.size ? 'effort' : null,
+    efforts.has('xhigh') ? 'xhigh_effort' : null,
+    efforts.has('max') ? 'max_effort' : null,
+    'thinking',
+    'adaptive_thinking',
+    'interleaved_thinking',
+  ].filter(Boolean).join(',');
 }
 
 const RESERVED_PROVIDER_ENV = [
@@ -482,6 +546,8 @@ const RESERVED_PROVIDER_ENV = [
   'CLAUDE_CODE_USE_VERTEX',
   'CLAUDE_CODE_OAUTH_TOKEN',
   'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY',
+  'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+  'DISABLE_AUTOUPDATER',
   'CLAUDE_CODE_SUBAGENT_MODEL',
   'CLAUDE_CODE_EFFORT_LEVEL',
   'CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING',
@@ -490,6 +556,9 @@ const RESERVED_PROVIDER_ENV = [
   'CODEX_ACCESS_TOKEN',
   'GPTCODE_MODEL',
   'GPTCODE_EFFORT',
+  'GPTCODE_MODEL_ALIASES',
+  'GPTCODE_MODEL_CATALOG',
+  'GPTCODE_CODEX_CLIENT_IDENTITY',
   'OPENAI_API_KEY',
   'OPENAI_BASE_URL',
   'HTTP_PROXY',
@@ -524,7 +593,15 @@ function waitForClaude(claude, proxy) {
   });
 }
 
-async function startProxy({ token, nonce, port, config, initialModel = null }) {
+async function startProxy({
+  token,
+  nonce,
+  port,
+  config,
+  initialModel = null,
+  modelCatalog = config.models.picker,
+  clientIdentity = null,
+}) {
   const proxyEnv = {
     ...process.env,
     GPTCODE_TOKEN: token,
@@ -534,7 +611,11 @@ async function startProxy({ token, nonce, port, config, initialModel = null }) {
   };
   delete proxyEnv.GPTCODE_MODEL;
   delete proxyEnv.GPTCODE_EFFORT;
+  delete proxyEnv.GPTCODE_MODEL_CATALOG;
+  delete proxyEnv.GPTCODE_CODEX_CLIENT_IDENTITY;
   if (initialModel) proxyEnv.GPTCODE_INITIAL_MODEL = initialModel;
+  proxyEnv.GPTCODE_MODEL_CATALOG = JSON.stringify(modelCatalog);
+  if (clientIdentity) proxyEnv.GPTCODE_CODEX_CLIENT_IDENTITY = JSON.stringify(clientIdentity);
   const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.mjs')], {
     env: proxyEnv,
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
@@ -585,7 +666,9 @@ async function startProxy({ token, nonce, port, config, initialModel = null }) {
 async function serve() {
   const config = loadConfig();
   const auth = resolveUpstream(config);
-  await auth.validate();
+  const validation = await auth.validate();
+  const modelCatalog = resolveModelCatalog(config, validation.models);
+  reconcileConfigWithCatalog(config, modelCatalog);
   const parsed = parseLauncherArgs(rawArgs[0] === 'serve' ? rawArgs.slice(1) : rawArgs);
   const port = numberOption(rawArgs, '--port', Number(process.env.GPTCODE_PORT || 4141));
   const token = process.env.GPTCODE_TOKEN || crypto.randomBytes(32).toString('base64url');
@@ -595,7 +678,9 @@ async function serve() {
     nonce,
     port,
     config,
-    initialModel: resolveSelectedModel(config, parsed),
+    initialModel: resolveSelectedModel(config, parsed, modelCatalog),
+    modelCatalog,
+    clientIdentity: validation.clientIdentity,
   });
   console.error(`gptcode proxy ready: http://127.0.0.1:${proxy.port}`);
   console.error(`ANTHROPIC_AUTH_TOKEN=${token}`);
@@ -628,15 +713,17 @@ function configCommand(args) {
   if (fs.existsSync(file)) return console.log(`gptcode config already exists: ${file}`);
   const starter = {
     models: {
+      discovery: true,
       default: { model: 'gpt-5.6-sol', effort: 'medium' },
       picker: [
-        { id: 'claude-gptcode-opus-4-7-sol', displayName: 'GPT-5.6 Sol via gptCode', model: 'gpt-5.6-sol', effort: 'high' },
-        { id: 'claude-gptcode-sonnet-4-6-terra', displayName: 'GPT-5.6 Terra via gptCode', model: 'gpt-5.6-terra', effort: 'medium' },
+        { id: 'claude-gptcode-gpt-5.6-sol', displayName: 'GPT-5.6 Sol via gptCode', model: 'gpt-5.6-sol', effort: 'high' },
+        { id: 'claude-gptcode-gpt-5.6-terra', displayName: 'GPT-5.6 Terra via gptCode', model: 'gpt-5.6-terra', effort: 'medium' },
+        { id: 'claude-gptcode-gpt-5.6-luna', displayName: 'GPT-5.6 Luna via gptCode', model: 'gpt-5.6-luna', effort: 'medium' },
       ],
       families: {
         opus: { model: 'gpt-5.6-sol', effort: 'high' },
         sonnet: { model: 'gpt-5.6-terra', effort: 'medium' },
-        haiku: { model: 'gpt-5.6-terra', effort: 'low' },
+        haiku: { model: 'gpt-5.6-luna', effort: 'low' },
       },
     },
     subagent: { model: 'gpt-5.6-sol', effort: 'medium', force: false },
