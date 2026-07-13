@@ -1,0 +1,79 @@
+// Helpers shared between the request and response translators.
+
+// Anthropic thinking blocks carry an opaque `signature` the client replays
+// verbatim. We use it to smuggle the OpenAI Responses API reasoning item
+// (id + encrypted_content) through the Claude Code harness, so multi-turn
+// tool loops replay the model's chain-of-thought exactly as the Responses
+// API requires when store=false.
+export function packSignature(id, encryptedContent) {
+  return Buffer.from(
+    JSON.stringify({ v: 1, id, ec: encryptedContent ?? null }),
+    'utf8',
+  ).toString('base64');
+}
+
+export function unpackSignature(signature) {
+  if (typeof signature !== 'string' || !signature) return null;
+  try {
+    const obj = JSON.parse(Buffer.from(signature, 'base64').toString('utf8'));
+    if (obj && obj.v === 1 && typeof obj.id === 'string') return obj;
+  } catch {
+    // Not one of ours (e.g. a genuine Anthropic signature) — caller skips it.
+  }
+  return null;
+}
+
+const EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+// Resolve an incoming Anthropic model id to an upstream OpenAI model + effort.
+//  - "gpt-5.6-sol@high" → explicit model with effort override
+//  - "gpt-*"            → passthrough at the default effort
+//  - "claude-opus-*" etc → mapped via the per-family table
+export function resolveModel(modelId, config) {
+  const models = config.models;
+  if (typeof modelId === 'string') {
+    const at = modelId.lastIndexOf('@');
+    if (at > 0) {
+      const name = modelId.slice(0, at);
+      const effort = modelId.slice(at + 1);
+      if (EFFORTS.has(effort)) return { model: name, effort, explicitEffort: true };
+      return { model: modelId, effort: models.default.effort, explicitEffort: false };
+    }
+    for (const [family, target] of Object.entries(models.families || {})) {
+      if (modelId === family || modelId.includes(`-${family}-`)) {
+        return { model: target.model, effort: target.effort, explicitEffort: false };
+      }
+    }
+    if (modelId.startsWith('gpt-') || /^o\d/.test(modelId)) {
+      return { model: modelId, effort: models.default.effort, explicitEffort: false };
+    }
+  }
+  return { model: models.default.model, effort: models.default.effort, explicitEffort: false };
+}
+
+// Map an Anthropic extended-thinking budget to a reasoning effort tier.
+export function effortForBudget(budgetTokens, config) {
+  for (const tier of config.reasoning.budgetTiers) {
+    if (budgetTokens <= tier.maxBudget) return tier.effort;
+  }
+  return 'xhigh';
+}
+
+export function stopReasonFromResponse(status, incompleteDetails, sawFunctionCall, sawRefusal = false) {
+  if (status === 'incomplete' && incompleteDetails?.reason === 'max_output_tokens') {
+    return 'max_tokens';
+  }
+  if (sawRefusal) return 'refusal';
+  return sawFunctionCall ? 'tool_use' : 'end_turn';
+}
+
+export function usageFromResponse(usage) {
+  const cached = usage?.input_tokens_details?.cached_tokens ?? 0;
+  const input = Math.max(0, (usage?.input_tokens ?? 0) - cached);
+  return {
+    input_tokens: input,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: cached,
+    output_tokens: usage?.output_tokens ?? 0,
+  };
+}

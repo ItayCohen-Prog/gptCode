@@ -1,0 +1,9 @@
+{
+  "name": "gptcode",
+  "description": "Session-scoped controls and diagnostics for the gptCode Claude-to-GPT adapter",
+  "version": "1.0.0",
+  "author": {
+    "name": "gptCode contributors"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,44 @@
+{
+  "name": "gptcode",
+  "version": "1.0.0",
+  "description": "Run the Claude Code interface on GPT models through your existing Codex OAuth login",
+  "type": "module",
+  "preferGlobal": true,
+  "bin": {
+    "gptcode": "bin/gptcode.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "claude-plugin/",
+    "gptcode.config.example.json",
+    "CHANGELOG.md",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "serve": "node bin/gptcode.js serve",
+    "start": "node bin/gptcode.js",
+    "test": "node --test",
+    "verify:package": "node scripts/verify-package.mjs",
+    "verify:install": "node scripts/smoke-install.mjs",
+    "check": "npm test && npm run verify:package && npm run verify:install",
+    "prepublishOnly": "npm run check"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "claude-code",
+    "codex",
+    "gpt",
+    "cli",
+    "oauth",
+    "developer-tools"
+  ],
+  "license": "MIT",
+  "author": "gptCode contributors",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

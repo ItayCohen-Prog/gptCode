@@ -1,0 +1,50 @@
+{
+  "models": {
+    "default": {
+      "model": "gpt-5.6-sol",
+      "effort": "medium"
+    },
+    "families": {
+      "opus": {
+        "model": "gpt-5.6-sol",
+        "effort": "high"
+      },
+      "fable": {
+        "model": "gpt-5.6-sol",
+        "effort": "high"
+      },
+      "sonnet": {
+        "model": "gpt-5.6-terra",
+        "effort": "medium"
+      },
+      "haiku": {
+        "model": "gpt-5.6-terra",
+        "effort": "low"
+      }
+    }
+  },
+  "reasoning": {
+    "summary": "auto",
+    "mode": null,
+    "budgetTiers": [
+      { "maxBudget": 8000, "effort": "medium" },
+      { "maxBudget": 24000, "effort": "high" },
+      { "maxBudget": 1000000000, "effort": "xhigh" }
+    ]
+  },
+  "text": {
+    "verbosity": null
+  },
+  "subagent": {
+    "model": "gpt-5.6-sol",
+    "effort": "medium",
+    "force": true
+  },
+  "systemPreamble": "You are a GPT model running inside the gptCode adaptation of Claude Code. Follow the harness instructions and tool contracts exactly.",
+  "launcher": {
+    "defaultFamily": "opus",
+    "statusLine": true,
+    "enableToolSearch": true,
+    "env": {}
+  }
+}
