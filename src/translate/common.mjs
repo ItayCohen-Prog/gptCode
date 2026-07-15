@@ -108,3 +108,18 @@ export function usageFromResponse(usage) {
     output_tokens: usage?.output_tokens ?? 0,
   };
 }
+
+// Responses API errors appear in several envelopes depending on whether the
+// failure came from an HTTP body, response.failed, or a top-level SSE error.
+// Prefer the most specific nested message and never replace it with a generic
+// adapter error merely because the envelope changed.
+export function messageFromUpstreamEvent(data, fallback = 'upstream error') {
+  const candidates = [
+    data?.response?.error?.message,
+    data?.error?.message,
+    data?.message,
+    typeof data?.response?.error === 'string' ? data.response.error : null,
+    typeof data?.error === 'string' ? data.error : null,
+  ];
+  return candidates.find((message) => typeof message === 'string' && message.trim()) ?? fallback;
+}

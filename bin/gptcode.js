@@ -10,6 +10,7 @@ import { reconcileConfigWithCatalog, resolveModelCatalog } from '../src/models.m
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PACKAGE = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+const AUTO_COMPACT_WINDOW = 270_000;
 const rawArgs = process.argv.slice(2);
 
 async function main() {
@@ -384,6 +385,9 @@ function buildClaudeEnvironment(config, port, token, parsed, modelCatalog = conf
     ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES: familyCapabilities,
     API_TIMEOUT_MS: String(config.upstream.timeoutMs),
     CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1',
+    // Claude Code owns compaction. gptCode only lowers its assumed 1M window
+    // to the 270K capacity used by the primary GPT model catalog.
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(AUTO_COMPACT_WINDOW),
     CLAUDE_CODE_DISABLE_AGENT_VIEW: '1',
     DISABLE_TELEMETRY: '1',
     DISABLE_ERROR_REPORTING: '1',
@@ -546,6 +550,10 @@ const RESERVED_PROVIDER_ENV = [
   'CLAUDE_CODE_USE_VERTEX',
   'CLAUDE_CODE_OAUTH_TOKEN',
   'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY',
+  'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
+  'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE',
+  'DISABLE_AUTO_COMPACT',
+  'DISABLE_COMPACT',
   'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
   'DISABLE_AUTOUPDATER',
   'CLAUDE_CODE_SUBAGENT_MODEL',
@@ -716,9 +724,9 @@ function configCommand(args) {
       discovery: true,
       default: { model: 'gpt-5.6-sol', effort: 'medium' },
       picker: [
-        { id: 'claude-gptcode-gpt-5.6-sol', displayName: 'GPT-5.6 Sol via gptCode', model: 'gpt-5.6-sol', effort: 'high' },
-        { id: 'claude-gptcode-gpt-5.6-terra', displayName: 'GPT-5.6 Terra via gptCode', model: 'gpt-5.6-terra', effort: 'medium' },
-        { id: 'claude-gptcode-gpt-5.6-luna', displayName: 'GPT-5.6 Luna via gptCode', model: 'gpt-5.6-luna', effort: 'medium' },
+        { id: 'claude-gptcode-gpt-5.6-sol', displayName: 'GPT-5.6 Sol via gptCode', model: 'gpt-5.6-sol', effort: 'high', contextWindow: 272000 },
+        { id: 'claude-gptcode-gpt-5.6-terra', displayName: 'GPT-5.6 Terra via gptCode', model: 'gpt-5.6-terra', effort: 'medium', contextWindow: 272000 },
+        { id: 'claude-gptcode-gpt-5.6-luna', displayName: 'GPT-5.6 Luna via gptCode', model: 'gpt-5.6-luna', effort: 'medium', contextWindow: 272000 },
       ],
       families: {
         opus: { model: 'gpt-5.6-sol', effort: 'high' },
@@ -757,6 +765,11 @@ async function doctor() {
     const auth = resolveUpstream(config);
     const access = await auth.validate();
     checks.push({ name: 'Codex OAuth', ok: true, detail: `${access.plan || 'ready'}; backend accepted` });
+    checks.push({
+      name: 'Native auto-compact',
+      ok: true,
+      detail: `${AUTO_COMPACT_WINDOW.toLocaleString()}-token configured window`,
+    });
   } catch (error) {
     checks.push({ name: 'Codex OAuth', ok: false, detail: error.message });
   }
@@ -781,7 +794,7 @@ function checkCommand(name, command, args) {
   return { name, ok: result.status === 0, detail };
 }
 
-const MIN_CLAUDE_VERSION = '2.1.203';
+const MIN_CLAUDE_VERSION = '2.1.209';
 
 function checkClaudeVersion() {
   const check = checkCommand('Claude Code', process.env.GPTCODE_CLAUDE_BIN || 'claude', ['--version']);
@@ -793,8 +806,8 @@ function checkClaudeVersion() {
     ...check,
     ok: supported,
     detail: supported
-      ? `${check.detail} (native GPT menus supported)`
-      : `${check.detail}; gptCode requires Claude Code >= ${MIN_CLAUDE_VERSION} for native model/effort menus`,
+      ? `${check.detail} (native GPT menus and context-aware auto-compaction supported)`
+      : `${check.detail}; gptCode requires Claude Code >= ${MIN_CLAUDE_VERSION} for native GPT menus and context-aware auto-compaction`,
   };
 }
 

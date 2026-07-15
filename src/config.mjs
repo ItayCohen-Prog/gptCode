@@ -13,6 +13,9 @@ const DEFAULTS = {
   },
   server: {
     maxBodyBytes: 32 * 1024 * 1024,
+    // Keep downstream Claude clients alive while a reasoning model is silent.
+    // This is intentionally shorter than the clients' idle watchdogs.
+    heartbeatMs: 30_000,
   },
   models: {
     discovery: true,
@@ -23,18 +26,21 @@ const DEFAULTS = {
         displayName: 'GPT-5.6 Sol via gptCode',
         model: 'gpt-5.6-sol',
         effort: 'high',
+        contextWindow: 272_000,
       },
       {
         id: 'claude-gptcode-gpt-5.6-terra',
         displayName: 'GPT-5.6 Terra via gptCode',
         model: 'gpt-5.6-terra',
         effort: 'medium',
+        contextWindow: 272_000,
       },
       {
         id: 'claude-gptcode-gpt-5.6-luna',
         displayName: 'GPT-5.6 Luna via gptCode',
         model: 'gpt-5.6-luna',
         effort: 'medium',
+        contextWindow: 272_000,
       },
     ],
     families: {
@@ -57,7 +63,8 @@ const DEFAULTS = {
   // Set force:true explicitly to pin all worker requests to this target.
   subagent: { model: 'gpt-5.6-sol', effort: 'medium', force: false },
   systemPreamble:
-    "You are a GPT model running inside the gptCode adaptation of Claude Code. Follow the harness instructions and tool contracts exactly. References to 'Claude' in the harness describe your runtime role, not your identity.",
+    "You are a GPT model running inside the gptCode adaptation of Claude Code. Follow the harness instructions and tool contracts exactly. References to 'Claude' in the harness describe your runtime role, not your identity. " +
+    "When authoring Claude Workflow JavaScript, make critical agent steps fail closed: use bounded retries with unique attempt labels and log each failed, retried, or exhausted attempt; never interpolate a null or empty critical result into a downstream prompt; and gate review agents on explicit evidence that the implementation produced a real repository diff.",
   launcher: {
     defaultFamily: 'opus',
     statusLine: true,
@@ -115,6 +122,9 @@ function validateConfig(config, configPath) {
   }
   if (!Number.isInteger(config.server?.maxBodyBytes) || config.server.maxBodyBytes < 1024) {
     throw new Error(`Invalid server.maxBodyBytes in ${configPath}`);
+  }
+  if (!Number.isInteger(config.server?.heartbeatMs) || config.server.heartbeatMs < 10) {
+    throw new Error(`Invalid server.heartbeatMs in ${configPath}`);
   }
   if (typeof config.models?.discovery !== 'boolean') {
     throw new Error(`Invalid models.discovery in ${configPath}; expected true or false`);

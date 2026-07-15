@@ -34,27 +34,33 @@ test('catalog follows visible Codex order, filters hidden/non-GPT models, and re
       description: 'Frontier',
       default_reasoning_level: 'medium',
       supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'ultra' }],
+      context_window: 272000,
       visibility: 'list',
     },
     { slug: 'codex-auto-review', display_name: 'Hidden non-GPT', visibility: 'hide' },
     { slug: 'gpt-hidden', display_name: 'Hidden GPT', visibility: 'hide' },
+    { slug: 'gpt-5.3-codex-spark', display_name: 'GPT-5.3-Codex-Spark', context_window: 128000, visibility: 'list' },
     {
       slug: 'gpt-5.6-luna',
       display_name: 'GPT-5.6-Luna',
       default_reasoning_level: 'medium',
       supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'max' }],
+      context_window: 128000,
       visibility: 'list',
     },
   ]);
 
   assert.deepEqual(catalog.map((entry) => entry.model), ['gpt-5.6-sol', 'gpt-5.6-luna']);
+  assert.equal(catalog.some((entry) => entry.model === 'gpt-5.3-codex-spark'), false);
   assert.equal(catalog[0].id, 'claude-gptcode-gpt-5.6-sol');
   assert.deepEqual(catalog[0].aliases, ['claude-gptcode-opus-4-7-sol']);
   assert.equal(catalog[0].displayName, 'Configured Sol');
   assert.equal(catalog[0].description, 'Frontier');
   assert.equal(catalog[0].effort, 'high');
   assert.deepEqual(catalog[0].supportedEfforts, ['low', 'high']);
+  assert.equal(catalog[0].contextWindow, 272000);
   assert.equal(catalog[1].displayName, 'GPT-5.6-Luna');
+  assert.equal(catalog[1].contextWindow, 128000);
 });
 
 test('discovery can be disabled without losing configured fallbacks', () => {
