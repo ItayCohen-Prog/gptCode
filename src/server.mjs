@@ -6,6 +6,7 @@ import { closestSupportedEffort, reconcileConfigWithCatalog } from './models.mjs
 import { toOpenAIRequest } from './translate/request.mjs';
 import { toAnthropicResponse } from './translate/response.mjs';
 import { createStreamTranslator, createSSEParser } from './translate/stream.mjs';
+import { messageFromUpstreamEvent } from './translate/common.mjs';
 
 const config = loadConfig();
 const modelCatalog = readModelCatalog(config.models.picker);
@@ -349,6 +350,7 @@ async function handleMessages(req, res) {
   const translator = createStreamTranslator(anthReq.model);
   const parse = createSSEParser();
   const decoder = new TextDecoder();
+  let lastDownstreamWriteAt = Date.now();
   const write = async (events) => {
     for (const { event, data } of events) {
       if (!res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)) {
@@ -357,8 +359,16 @@ async function handleMessages(req, res) {
           once(res, 'close').then(() => { throw new Error('downstream client disconnected'); }),
         ]);
       }
+      lastDownstreamWriteAt = Date.now();
     }
   };
+  const heartbeat = setInterval(() => {
+    if (res.destroyed || res.writableEnded) return;
+    if (Date.now() - lastDownstreamWriteAt < config.server.heartbeatMs) return;
+    res.write(`event: ping\ndata: ${JSON.stringify({ type: 'ping' })}\n\n`);
+    lastDownstreamWriteAt = Date.now();
+  }, config.server.heartbeatMs);
+  heartbeat.unref?.();
   const handleParsed = async ({ event, data }) => {
     if (DEBUG) log('  ⇢', event);
     if ((event === 'response.completed' || event === 'response.incomplete') && data.response) {
@@ -377,6 +387,7 @@ async function handleMessages(req, res) {
     log(`stream error: ${err.message}`);
     if (!client.signal.aborted && !res.destroyed) await write(translator.finish());
   } finally {
+    clearInterval(heartbeat);
     recordAudit(audit);
     upstream.cleanupUpstream?.();
     req.removeListener('aborted', abortClient);
@@ -403,8 +414,8 @@ async function aggregateStream(upstream) {
       if (!response.output?.length) response.output = [...items.entries()].sort(([a], [b]) => a - b).map(([, item]) => item);
       return { terminal: response };
     }
-    if (event === 'response.failed') throw new Error(data.response?.error?.message ?? 'upstream response failed');
-    if (event === 'error') throw new Error(data.message ?? 'upstream error');
+    if (event === 'response.failed') throw new Error(messageFromUpstreamEvent(data, 'upstream response failed'));
+    if (event === 'error') throw new Error(messageFromUpstreamEvent(data));
     return null;
   };
   for await (const chunk of upstream.body) {
@@ -427,7 +438,7 @@ function respondJson(res, data, status = 200) {
 }
 
 // Claude Code calls this for context accounting; a chars/4 estimate keeps
-// its compaction heuristics working without a tokenizer dependency.
+// its native compaction heuristics working without a tokenizer dependency.
 async function handleCountTokens(req, res) {
   const body = await readBody(req);
   const size = JSON.stringify({ ...body, model: undefined }).length + (config.systemPreamble?.length ?? 0);

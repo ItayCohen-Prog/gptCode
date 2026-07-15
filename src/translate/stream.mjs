@@ -1,4 +1,9 @@
-import { packSignature, stopReasonFromResponse, usageFromResponse } from './common.mjs';
+import {
+  messageFromUpstreamEvent,
+  packSignature,
+  stopReasonFromResponse,
+  usageFromResponse,
+} from './common.mjs';
 
 // Stateful Responses SSE -> Anthropic Messages SSE translator. OpenAI may
 // interleave parallel output items, so every block is correlated by item id
@@ -189,11 +194,11 @@ export function createStreamTranslator(requestedModel) {
 
       case 'response.failed':
         finished = true;
-        return [...closeAll(), errorEvent(data.response?.error?.message ?? 'upstream response failed')];
+        return [...closeAll(), errorEvent(messageFromUpstreamEvent(data, 'upstream response failed'))];
 
       case 'error':
         finished = true;
-        return [...closeAll(), errorEvent(data.message ?? 'upstream error')];
+        return [...closeAll(), errorEvent(messageFromUpstreamEvent(data))];
 
       default:
         return [];

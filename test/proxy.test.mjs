@@ -19,6 +19,13 @@ const mock = http.createServer(async (req, res) => {
   for await (const c of req) chunks.push(c);
   lastUpstreamBody = JSON.parse(Buffer.concat(chunks).toString('utf8'));
 
+  if (JSON.stringify(lastUpstreamBody.input).includes('GPTCODE_NESTED_ERROR')) {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(`event: error\ndata: ${JSON.stringify({ error: { type: 'server_error', message: 'upstream synthesis exploded' } })}\n\n`);
+    res.end();
+    return;
+  }
+
   if (JSON.stringify(lastUpstreamBody.input).includes('GPTCODE_HANG')) {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.write(`event: response.created\ndata: ${JSON.stringify({ response: { id: 'resp_hang' } })}\n\n`);
@@ -109,7 +116,7 @@ fs.writeFileSync(path.join(codexHome, 'auth.json'), JSON.stringify({
   tokens: { access_token: accessToken, refresh_token: 'unused', account_id: 'acct-test' },
 }));
 const testConfig = path.join(codexHome, 'gptcode-test-config.json');
-fs.writeFileSync(testConfig, JSON.stringify({ server: { maxBodyBytes: 4096 } }));
+fs.writeFileSync(testConfig, JSON.stringify({ server: { maxBodyBytes: 4096, heartbeatMs: 30 } }));
 process.env.CODEX_HOME = codexHome;
 process.env.NODE_ENV = 'test';
 process.env.GPTCODE_CONFIG = testConfig;
@@ -215,6 +222,53 @@ test('downstream cancellation aborts the in-flight upstream response', async () 
   ]);
 });
 
+test('silent reasoning streams emit periodic downstream heartbeats', async () => {
+  const controller = new AbortController();
+  const response = await fetch(`${PROXY}/v1/messages`, {
+    method: 'POST',
+    headers: HEADERS,
+    signal: controller.signal,
+    body: JSON.stringify({
+      model: 'claude-opus-4-7',
+      stream: true,
+      messages: [{ role: 'user', content: 'GPTCODE_HANG heartbeat' }],
+    }),
+  });
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  try {
+    await Promise.race([
+      (async () => {
+        while ((text.match(/^event: ping$/gm) ?? []).length < 2) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          text += decoder.decode(value, { stream: true });
+        }
+      })(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('periodic heartbeat was not emitted')), 1000)),
+    ]);
+    assert.ok((text.match(/^event: ping$/gm) ?? []).length >= 2, text);
+  } finally {
+    controller.abort();
+    await reader.cancel().catch(() => {});
+  }
+});
+
+test('non-streaming errors preserve the nested upstream message', async () => {
+  const response = await fetch(`${PROXY}/v1/messages`, {
+    method: 'POST',
+    headers: HEADERS,
+    body: JSON.stringify({
+      model: 'claude-opus-4-7',
+      messages: [{ role: 'user', content: 'GPTCODE_NESTED_ERROR' }],
+    }),
+  });
+  assert.equal(response.status, 500);
+  const data = await response.json();
+  assert.match(data.error.message, /upstream synthesis exploded/);
+});
+
 test('non-streaming request translates both directions', async () => {
   const res = await fetch(`${PROXY}/v1/messages`, {
     method: 'POST',
@@ -240,6 +294,7 @@ test('non-streaming request translates both directions', async () => {
   assert.deepEqual(lastUpstreamBody.include, ['reasoning.encrypted_content']);
   assert.equal(lastUpstreamBody.temperature, undefined);
   assert.ok(lastUpstreamBody.instructions.includes('You are Claude Code.'));
+  assert.ok(lastUpstreamBody.instructions.includes('never interpolate a null or empty critical result'));
   assert.equal(lastUpstreamBody.tools.length, 1);
   assert.equal(lastUpstreamBody.tools[0].name, 'Read');
 

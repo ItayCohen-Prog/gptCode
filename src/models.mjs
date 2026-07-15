@@ -1,10 +1,14 @@
 const VALID_EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+const EXCLUDED_MODELS = new Set(['gpt-5.3-codex-spark']);
 
 export function resolveModelCatalog(config, upstreamModels = []) {
   const configured = new Map((config.models?.picker || []).map((entry) => [entry.model, entry]));
   const discovered = config.models?.discovery === false
     ? []
-    : upstreamModels.filter((model) => model?.visibility !== 'hide' && /^gpt-/i.test(model?.slug || model?.id || ''));
+    : upstreamModels.filter((entry) => {
+      const model = entry?.slug || entry?.id || '';
+      return entry?.visibility !== 'hide' && /^gpt-/i.test(model) && !EXCLUDED_MODELS.has(model);
+    });
   const catalog = [];
   const seen = new Set();
   const hasLiveDiscovery = discovered.length > 0;
@@ -27,6 +31,7 @@ export function resolveModelCatalog(config, upstreamModels = []) {
       model,
       effort: validEffort(override?.effort) || validEffort(upstream.default_reasoning_level) || 'medium',
       supportedEfforts,
+      contextWindow: positiveInteger(upstream.context_window) || positiveInteger(override?.contextWindow) || 200_000,
     });
     seen.add(model);
   }
@@ -38,6 +43,7 @@ export function resolveModelCatalog(config, upstreamModels = []) {
       aliases: entry.aliases || [],
       description: entry.description || 'GPT model configured in gptCode',
       supportedEfforts: entry.supportedEfforts || [],
+      contextWindow: positiveInteger(entry.contextWindow) || 200_000,
     });
     seen.add(entry.model);
   }
@@ -101,4 +107,8 @@ export function closestSupportedEffort(requested, supported = []) {
 
 function validEffort(value) {
   return VALID_EFFORTS.has(value) ? value : null;
+}
+
+function positiveInteger(value) {
+  return Number.isInteger(value) && value > 0 ? value : null;
 }

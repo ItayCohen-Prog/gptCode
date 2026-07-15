@@ -175,6 +175,15 @@ test('stream terminal events are exclusive after an upstream error', () => {
   assert.deepEqual(completed, []);
 });
 
+test('stream errors preserve nested upstream messages', () => {
+  const translator = createStreamTranslator('claude-opus-4-7');
+  translator.handleEvent('response.created', { response: { id: 'r1' } });
+  const events = translator.handleEvent('error', {
+    error: { type: 'server_error', message: 'synthesis backend failed with trace 42' },
+  });
+  assert.equal(events.at(-1).data.error.message, 'synthesis backend failed with trace 42');
+});
+
 test('image, PDF, and tool-result image inputs remain in request order', () => {
   const { body } = toOpenAIRequest({
     model: 'claude-opus-4-7',

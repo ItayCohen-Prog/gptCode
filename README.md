@@ -142,9 +142,10 @@ The default path is `~/.gptcode/config.json`. Set `GPTCODE_CONFIG` to use anothe
 
 Important fields:
 
+- `server.heartbeatMs`: maximum downstream silence before gptCode emits an SSE ping (30 seconds by default), keeping long reasoning turns alive without changing their content.
 - `models.default`: fallback GPT model and effort.
 - `models.discovery`: discover the current OAuth account's visible GPT catalog at startup (recommended and enabled by default).
-- `models.picker`: one or more fallback models, display-name overrides, legacy ID aliases, and direct-request fallback efforts. When discovery succeeds, unavailable configured models are not advertised.
+- `models.picker`: one or more fallback models, display-name overrides, legacy ID aliases, direct-request fallback efforts, and fallback `contextWindow` values. When discovery succeeds, unavailable configured models are not advertised.
 - `models.families`: Opus/Sonnet/Haiku compatibility mappings. Missing targets are reconciled to the live catalog before launch.
 - `reasoning.summary`: reasoning summary mode; set `null` to disable.
 - `reasoning.mode`: optional backend reasoning mode.
@@ -155,6 +156,8 @@ Important fields:
 - `launcher.statusLine`: enable the backend-aware gptCode footer.
 - `launcher.enableToolSearch`: preserve Claude MCP tool search when using a third-party base URL.
 - `launcher.env`: additional child-only environment values. Provider routing and credential variables are reserved and cannot be overridden here.
+
+gptCode does not prune history based on context pressure and does not implement a custom compactor. It gives Claude Code's native auto-compactor a fixed 270,000-token window; Claude Code decides when and how to summarize, including inside native subagents and Workflows. GPT-5.3-Codex-Spark is omitted from `/model` because its 128,000-token window is incompatible with that session-wide setting.
 
 Supported environment variables:
 

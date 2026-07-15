@@ -26,9 +26,9 @@ const config = {
     discovery: true,
     default: { model: 'gpt-5.6-sol' },
     picker: [
-      { id: 'claude-gptcode-gpt-5.6-sol', displayName: 'GPT-5.6 Sol via gptCode', model: 'gpt-5.6-sol', effort: 'high' },
-      { id: 'claude-gptcode-gpt-5.6-terra', displayName: 'GPT-5.6 Terra via gptCode', model: 'gpt-5.6-terra', effort: 'medium' },
-      { id: 'claude-gptcode-gpt-5.6-luna', displayName: 'GPT-5.6 Luna via gptCode', model: 'gpt-5.6-luna', effort: 'medium' },
+      { id: 'claude-gptcode-gpt-5.6-sol', displayName: 'GPT-5.6 Sol via gptCode', model: 'gpt-5.6-sol', effort: 'high', contextWindow: 272000 },
+      { id: 'claude-gptcode-gpt-5.6-terra', displayName: 'GPT-5.6 Terra via gptCode', model: 'gpt-5.6-terra', effort: 'medium', contextWindow: 272000 },
+      { id: 'claude-gptcode-gpt-5.6-luna', displayName: 'GPT-5.6 Luna via gptCode', model: 'gpt-5.6-luna', effort: 'medium', contextWindow: 128000 },
     ],
     families: {
       opus: { model: 'gpt-5.6-sol', effort: 'high' },
@@ -98,6 +98,10 @@ test('Claude child environment enforces isolated state and protected routing', (
     CLAUDE_CODE_DISABLE_AGENT_VIEW: process.env.CLAUDE_CODE_DISABLE_AGENT_VIEW,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC,
     DISABLE_AUTOUPDATER: process.env.DISABLE_AUTOUPDATER,
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW,
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE,
+    DISABLE_AUTO_COMPACT: process.env.DISABLE_AUTO_COMPACT,
+    DISABLE_COMPACT: process.env.DISABLE_COMPACT,
   };
   process.env.OPENAI_API_KEY = 'ambient-openai-key';
   process.env.ANTHROPIC_API_KEY = 'ambient-anthropic-key';
@@ -115,6 +119,10 @@ test('Claude child environment enforces isolated state and protected routing', (
   process.env.CLAUDE_CODE_DISABLE_AGENT_VIEW = '0';
   process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1';
   process.env.DISABLE_AUTOUPDATER = '0';
+  process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '999999';
+  process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = '99';
+  process.env.DISABLE_AUTO_COMPACT = '1';
+  process.env.DISABLE_COMPACT = '1';
   try {
     const env = buildClaudeEnvironment(config, 43123, 'random-token', { gptModel: null });
     assert.equal(env.CLAUDE_CONFIG_DIR, config.claudeHome);
@@ -124,6 +132,10 @@ test('Claude child environment enforces isolated state and protected routing', (
     assert.equal(env.ANTHROPIC_CUSTOM_MODEL_OPTION, 'gpt-5.6-sol');
     assert.equal(env.ANTHROPIC_CUSTOM_MODEL_OPTION_NAME, 'GPT-5.6 Sol via gptCode');
     assert.equal(env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY, '1');
+    assert.equal(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '270000');
+    assert.equal(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, undefined);
+    assert.equal(env.DISABLE_AUTO_COMPACT, undefined);
+    assert.equal(env.DISABLE_COMPACT, undefined);
     assert.equal(env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'gpt-5.6-sol@high');
     assert.equal(env.ANTHROPIC_DEFAULT_OPUS_MODEL_NAME, 'GPT-5.6 Sol via gptCode');
     assert.equal(env.ANTHROPIC_DEFAULT_FABLE_MODEL, undefined);
@@ -165,6 +177,10 @@ test('Claude child environment enforces isolated state and protected routing', (
     restore('CLAUDE_CODE_DISABLE_AGENT_VIEW', previous.CLAUDE_CODE_DISABLE_AGENT_VIEW);
     restore('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', previous.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC);
     restore('DISABLE_AUTOUPDATER', previous.DISABLE_AUTOUPDATER);
+    restore('CLAUDE_CODE_AUTO_COMPACT_WINDOW', previous.CLAUDE_CODE_AUTO_COMPACT_WINDOW);
+    restore('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', previous.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE);
+    restore('DISABLE_AUTO_COMPACT', previous.DISABLE_AUTO_COMPACT);
+    restore('DISABLE_COMPACT', previous.DISABLE_COMPACT);
   }
 });
 
