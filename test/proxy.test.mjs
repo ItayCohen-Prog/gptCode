@@ -26,6 +26,15 @@ const mock = http.createServer(async (req, res) => {
     return;
   }
 
+  if (JSON.stringify(lastUpstreamBody.input).includes('GPTCODE_CONTEXT_OVERFLOW')) {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(`event: response.failed\ndata: ${JSON.stringify({
+      response: { error: { message: 'Your input exceeds the context window of this model.' } },
+    })}\n\n`);
+    res.end();
+    return;
+  }
+
   if (JSON.stringify(lastUpstreamBody.input).includes('GPTCODE_HANG')) {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.write(`event: response.created\ndata: ${JSON.stringify({ response: { id: 'resp_hang' } })}\n\n`);
@@ -177,6 +186,24 @@ test('malformed and oversized request bodies return bounded client errors', asyn
   });
   assert.equal(malformed.status, 400);
   assert.match((await malformed.json()).error.message, /invalid JSON/);
+
+  const malformedShape = await fetch(`${PROXY}/v1/messages`, {
+    method: 'POST', headers: HEADERS, body: 'null',
+  });
+  assert.equal(malformedShape.status, 400);
+  assert.match((await malformedShape.json()).error.message, /request translation failed/);
+
+  const unsupportedContextEdit = await fetch(`${PROXY}/v1/messages`, {
+    method: 'POST',
+    headers: HEADERS,
+    body: JSON.stringify({
+      model: 'claude-opus-4-7',
+      messages: [{ role: 'user', content: 'hello' }],
+      context_management: { edits: [{ type: 'compact_20260112' }] },
+    }),
+  });
+  assert.equal(unsupportedContextEdit.status, 400);
+  assert.match((await unsupportedContextEdit.json()).error.message, /will not replace Claude Code compaction/);
 
   const oversized = await fetch(`${PROXY}/v1/messages`, {
     method: 'POST',
@@ -591,6 +618,85 @@ test('count_tokens estimates', async () => {
   });
   const { input_tokens } = await res.json();
   assert.ok(input_tokens > 0);
+});
+
+test('counting and generation share Claude native context-management edits', async () => {
+  const body = {
+    model: 'claude-opus-4-7',
+    max_tokens: 100,
+    context_management: {
+      edits: [{
+        type: 'clear_tool_uses_20250919',
+        trigger: { type: 'input_tokens', value: 1 },
+        keep: { type: 'tool_uses', value: 1 },
+      }],
+    },
+    messages: [{ role: 'user', content: 'Repair the local workflow daemon race.' }],
+  };
+  for (let index = 0; index < 3; index++) {
+    body.messages.push({
+      role: 'assistant',
+      content: [{ type: 'tool_use', id: `read-${index}`, name: 'Read', input: { path: `${index}.txt` } }],
+    });
+    body.messages.push({
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: `read-${index}`, content: `${index}:${'x'.repeat(300)}` }],
+    });
+  }
+
+  const count = await fetch(`${PROXY}/v1/messages/count_tokens`, {
+    method: 'POST', headers: HEADERS, body: JSON.stringify(body),
+  }).then((res) => res.json());
+  assert.ok(count.context_management.original_input_tokens > count.input_tokens);
+  const countedControl = await fetch(`${PROXY}/control`, { headers: HEADERS }).then((res) => res.json());
+  assert.equal(countedControl.context.source, 'count_tokens');
+  assert.equal(countedControl.context.contextManagementEditsApplied, 1);
+  assert.equal(countedControl.context.clearedToolUses, 2);
+
+  const response = await fetch(`${PROXY}/v1/messages`, {
+    method: 'POST', headers: HEADERS, body: JSON.stringify(body),
+  });
+  assert.equal(response.status, 200);
+  const responseBody = await response.json();
+  assert.equal(responseBody.context_management.applied_edits[0].cleared_tool_uses, 2);
+  const upstreamInput = JSON.stringify(lastUpstreamBody.input);
+  assert.match(upstreamInput, /Repair the local workflow daemon race/);
+  assert.match(upstreamInput, /Tool result cleared by Claude Code context management/);
+  assert.match(upstreamInput, /2:x+/);
+  const generatedControl = await fetch(`${PROXY}/control`, { headers: HEADERS }).then((res) => res.json());
+  assert.equal(generatedControl.context.source, 'messages');
+  assert.equal(generatedControl.context.contextManagementEditsApplied, 1);
+});
+
+test('context overflow is returned as Claude native invalid_request_error', async () => {
+  const jsonResponse = await fetch(`${PROXY}/v1/messages`, {
+    method: 'POST',
+    headers: HEADERS,
+    body: JSON.stringify({
+      model: 'claude-opus-4-7',
+      max_tokens: 100,
+      messages: [{ role: 'user', content: 'GPTCODE_CONTEXT_OVERFLOW' }],
+    }),
+  });
+  assert.equal(jsonResponse.status, 400);
+  const jsonError = await jsonResponse.json();
+  assert.equal(jsonError.error.type, 'invalid_request_error');
+  assert.match(jsonError.error.message, /prompt is too long/i);
+
+  const streamResponse = await fetch(`${PROXY}/v1/messages`, {
+    method: 'POST',
+    headers: HEADERS,
+    body: JSON.stringify({
+      model: 'claude-opus-4-7',
+      max_tokens: 100,
+      stream: true,
+      messages: [{ role: 'user', content: 'GPTCODE_CONTEXT_OVERFLOW' }],
+    }),
+  });
+  assert.equal(streamResponse.status, 200);
+  const streamText = await streamResponse.text();
+  assert.match(streamText, /"type":"invalid_request_error"/);
+  assert.match(streamText, /Prompt is too long:/);
 });
 
 test.after(async () => {

@@ -123,3 +123,19 @@ export function messageFromUpstreamEvent(data, fallback = 'upstream error') {
   ];
   return candidates.find((message) => typeof message === 'string' && message.trim()) ?? fallback;
 }
+
+export function isContextOverflowMessage(message) {
+  return typeof message === 'string' && [
+    /prompt\s+is\s+too\s+long/i,
+    /input\s+exceeds[^\n]*context\s+window/i,
+    /maximum\s+context/i,
+    /context[_\s-]*length/i,
+    /context\s+window[^\n]*(?:exceed|limit|maximum|too\s+long)/i,
+    /too\s+many\s+(?:input\s+)?tokens/i,
+  ].some((pattern) => pattern.test(message));
+}
+
+export function normalizeContextOverflowMessage(message) {
+  if (!isContextOverflowMessage(message) || /prompt\s+is\s+too\s+long/i.test(message)) return message;
+  return `Prompt is too long: ${message}`;
+}

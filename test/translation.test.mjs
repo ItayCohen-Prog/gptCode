@@ -149,6 +149,21 @@ test('system-role messages from Claude internal probes are folded into instructi
   assert.deepEqual(body.input.map((item) => item.role), ['user']);
 });
 
+test('Claude instructions pass through without a custom skill-routing prompt', () => {
+  const { body } = toOpenAIRequest({
+    model: 'gpt-frontier',
+    system: 'Claude harness system prompt',
+    messages: [
+      { role: 'system', content: 'Generated skill catalog' },
+      { role: 'user', content: 'hello' },
+    ],
+  }, config);
+  assert.equal(
+    body.instructions,
+    'gptCode adapter\n\nClaude harness system prompt\n\nGenerated skill catalog',
+  );
+});
+
 test('Claude ultracode effort maps to GPT xhigh reasoning', () => {
   const { resolved } = toOpenAIRequest({
     model: 'gpt-frontier',
@@ -175,6 +190,15 @@ test('stream terminal events are exclusive after an upstream error', () => {
   assert.deepEqual(completed, []);
 });
 
+test('stream context overflow uses Claude native invalid_request_error semantics', () => {
+  const translator = createStreamTranslator('claude-opus-4-7');
+  const events = translator.handleEvent('response.failed', {
+    response: { error: { message: 'Your input exceeds the context window of this model.' } },
+  });
+  assert.equal(events.at(-1).data.error.type, 'invalid_request_error');
+  assert.match(events.at(-1).data.error.message, /^Prompt is too long:/);
+});
+
 test('stream errors preserve nested upstream messages', () => {
   const translator = createStreamTranslator('claude-opus-4-7');
   translator.handleEvent('response.created', { response: { id: 'r1' } });
@@ -182,6 +206,7 @@ test('stream errors preserve nested upstream messages', () => {
     error: { type: 'server_error', message: 'synthesis backend failed with trace 42' },
   });
   assert.equal(events.at(-1).data.error.message, 'synthesis backend failed with trace 42');
+  assert.equal(events.at(-1).data.error.type, 'api_error');
 });
 
 test('image, PDF, and tool-result image inputs remain in request order', () => {
