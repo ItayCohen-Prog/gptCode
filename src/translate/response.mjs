@@ -2,7 +2,7 @@ import { packSignature, stopReasonFromResponse, usageFromResponse } from './comm
 
 // Translate a non-streaming OpenAI Responses API response into an
 // Anthropic Messages API response.
-export function toAnthropicResponse(response, requestedModel) {
+export function toAnthropicResponse(response, requestedModel, contextManagement = null) {
   const content = [];
   let sawFunctionCall = false;
   let sawRefusal = false;
@@ -62,6 +62,7 @@ export function toAnthropicResponse(response, requestedModel) {
     ),
     stop_sequence: null,
     usage: usageFromResponse(response.usage),
+    ...(contextManagement ? { context_management: contextManagement } : {}),
   };
 }
 

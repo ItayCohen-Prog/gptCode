@@ -1,6 +1,6 @@
 {
   "name": "gptcode",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Run the Claude Code interface on GPT models through your existing Codex OAuth login",
   "type": "module",
   "preferGlobal": true,

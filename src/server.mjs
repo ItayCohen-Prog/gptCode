@@ -6,7 +6,12 @@ import { closestSupportedEffort, reconcileConfigWithCatalog } from './models.mjs
 import { toOpenAIRequest } from './translate/request.mjs';
 import { toAnthropicResponse } from './translate/response.mjs';
 import { createStreamTranslator, createSSEParser } from './translate/stream.mjs';
-import { messageFromUpstreamEvent } from './translate/common.mjs';
+import {
+  isContextOverflowMessage,
+  messageFromUpstreamEvent,
+  normalizeContextOverflowMessage,
+} from './translate/common.mjs';
+import { adaptContextForGpt, analyzeContext } from './context.mjs';
 
 const config = loadConfig();
 const modelCatalog = readModelCatalog(config.models.picker);
@@ -20,6 +25,7 @@ const TOKEN = process.env.GPTCODE_TOKEN;
 const READY_NONCE = process.env.GPTCODE_READY_NONCE || '';
 const ACTIVE_CLIENTS = new Set();
 let shuttingDown = false;
+let latestContextAudit = null;
 
 if (!TOKEN) throw new Error('GPTCODE_TOKEN is required; start the proxy through the gptcode launcher');
 
@@ -212,10 +218,7 @@ async function upstreamErrorMessage(res) {
   try {
     const data = await res.json();
     let message = data?.error?.message ?? JSON.stringify(data);
-    if (/context.length|too long|maximum context/i.test(message)) {
-      message = `prompt is too long: ${message}`;
-    }
-    return message;
+    return normalizeContextOverflowMessage(message);
   } catch {
     return `upstream error (HTTP ${res.status})`;
   }
@@ -231,14 +234,26 @@ async function handleMessages(req, res) {
   res.once('close', abortClient);
   res.once('close', () => ACTIVE_CLIENTS.delete(client));
 
-  const anthReq = await readBody(req);
+  const rawAnthReq = await readBody(req);
+  const systemPreamble = config.systemPreamble || '';
+  const adapted = adaptContextForGpt(rawAnthReq, { systemPreamble });
+  const anthReq = adapted.request;
+  latestContextAudit = {
+    at: new Date().toISOString(),
+    source: 'messages',
+    ...analyzeContext(anthReq, {
+      systemPreamble,
+      adaptation: adapted.diagnostics,
+    }),
+  };
   if (DEBUG) {
     log('request metadata:', JSON.stringify({
-      model: anthReq.model,
-      effort: anthReq.output_config?.effort ?? null,
-      thinking: anthReq.thinking?.type ?? null,
-      thinkingBudget: anthReq.thinking?.budget_tokens ?? null,
-      roles: anthReq.messages?.map((message) => message.role) ?? [],
+      model: anthReq?.model,
+      effort: anthReq?.output_config?.effort ?? null,
+      thinking: anthReq?.thinking?.type ?? null,
+      thinkingBudget: anthReq?.thinking?.budget_tokens ?? null,
+      roles: anthReq?.messages?.map?.((message) => message?.role) ?? [],
+      context: latestContextAudit,
     }));
   }
   let translated;
@@ -308,7 +323,9 @@ async function handleMessages(req, res) {
     req.removeListener('aborted', abortClient);
     res.removeListener('close', abortClient);
     log(`upstream error ${upstream.status}: ${message.slice(0, 300)}`);
-    const status = [400, 401, 403, 404, 429].includes(upstream.status) ? upstream.status : 500;
+    const status = isContextOverflowMessage(message)
+      ? 400
+      : ([400, 401, 403, 404, 429].includes(upstream.status) ? upstream.status : 500);
     return sendError(res, status, message);
   }
 
@@ -331,9 +348,17 @@ async function handleMessages(req, res) {
         : await upstream.json();
       audit.backend = data;
       recordAudit(audit);
-      return respondJson(res, toAnthropicResponse(data, anthReq.model));
+      const contextManagement = adapted.contextManagement
+        ? { applied_edits: adapted.contextManagement.appliedEdits }
+        : null;
+      return respondJson(res, toAnthropicResponse(data, anthReq.model, contextManagement));
     } catch (error) {
-      if (!client.signal.aborted && !res.destroyed) return sendError(res, 500, `upstream response translation failed: ${error.message}`);
+      if (!client.signal.aborted && !res.destroyed) {
+        const message = isContextOverflowMessage(error.message)
+          ? normalizeContextOverflowMessage(error.message)
+          : `upstream response translation failed: ${error.message}`;
+        return sendError(res, isContextOverflowMessage(message) ? 400 : 500, message);
+      }
     } finally {
       upstream.cleanupUpstream?.();
       req.removeListener('aborted', abortClient);
@@ -347,7 +372,10 @@ async function handleMessages(req, res) {
     'cache-control': 'no-cache',
     connection: 'keep-alive',
   });
-  const translator = createStreamTranslator(anthReq.model);
+  const contextManagement = adapted.contextManagement
+    ? { applied_edits: adapted.contextManagement.appliedEdits }
+    : null;
+  const translator = createStreamTranslator(anthReq.model, contextManagement);
   const parse = createSSEParser();
   const decoder = new TextDecoder();
   let lastDownstreamWriteAt = Date.now();
@@ -437,12 +465,29 @@ function respondJson(res, data, status = 200) {
   res.end(JSON.stringify(data));
 }
 
-// Claude Code calls this for context accounting; a chars/4 estimate keeps
-// its native compaction heuristics working without a tokenizer dependency.
+// Claude Code calls this for context accounting. Use the same adapted request
+// that will reach GPT, then account conservatively for code/JSON/Markdown being
+// denser than ordinary prose. This keeps native compaction decisions aligned
+// with the actual upstream request without truncating any conversation turns.
 async function handleCountTokens(req, res) {
-  const body = await readBody(req);
-  const size = JSON.stringify({ ...body, model: undefined }).length + (config.systemPreamble?.length ?? 0);
-  respondJson(res, { input_tokens: Math.max(1, Math.ceil(size / 4)) });
+  const rawBody = await readBody(req);
+  const systemPreamble = config.systemPreamble || '';
+  const originalAudit = analyzeContext(rawBody, { systemPreamble });
+  const adapted = adaptContextForGpt(rawBody, { systemPreamble });
+  latestContextAudit = {
+    at: new Date().toISOString(),
+    source: 'count_tokens',
+    ...analyzeContext(adapted.request, {
+      systemPreamble,
+      adaptation: adapted.diagnostics,
+    }),
+  };
+  respondJson(res, {
+    input_tokens: latestContextAudit.estimatedTokens,
+    ...(adapted.contextManagement ? {
+      context_management: { original_input_tokens: originalAudit.estimatedTokens },
+    } : {}),
+  });
 }
 
 function handleModels(res) {
@@ -481,6 +526,7 @@ function controlState() {
     availableModels: GPT_MODELS.map((m) => m.id),
     latestSubagent,
     subagentPolicy: config.subagent.force ? 'fixed' : 'inherit',
+    context: latestContextAudit,
   };
 }
 

@@ -319,6 +319,10 @@ function buildSessionSettings(
     ...(preserveResumedModel ? {} : { model: visibleSessionModel }),
     availableModels,
     enforceAvailableModels: true,
+    // Use Claude Code's native visibility control for its bundled provider
+    // skill. GPT should not auto-load the large Anthropic API reference merely
+    // because a task mentions Claude Code; users can still invoke /claude-api.
+    skillOverrides: { 'claude-api': 'user-invocable-only' },
     ...(config.launcher.statusLine === false
       ? {}
       : { statusLine: { type: 'command', command: `node "${statuslinePath}"`, padding: 0 } }),

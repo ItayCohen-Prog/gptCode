@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here. The format follows Keep a Changelog and releases use Semantic Versioning.
 
+## [1.1.1] - 2026-07-16
+
+### Fixed
+
+- Claude Code's native `context_management` tool-result and thinking-block edits now reach GPT requests instead of being discarded. Counting and generation use the same edited view, Anthropic-compatible edit statistics are returned, and saved transcripts remain untouched.
+- GPT context-window failures now return Claude's native `invalid_request_error` / `Prompt is too long` semantics in both JSON and streaming paths so Claude Code can run its normal compaction recovery.
+- The bundled `claude-api` skill now uses Claude Code's native `skillOverrides` setting to remain manually invocable without being auto-loaded by unrelated Workflows or subagents. The prior custom payload rewrite and skill-routing prompt were removed.
+- Token counting accounts conservatively for code/JSON/Markdown density instead of assuming every input averages four characters per token.
+
+### Changed
+
+- Documented the native-first architecture rule: Claude Code owns UX, tools, skills, agents, Workflows, retries, and compaction; gptCode only translates provider semantics or fails clearly when faithful translation is impossible.
+
 ## [1.1.0] - 2026-07-13
 
 ### Added

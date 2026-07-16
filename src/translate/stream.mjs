@@ -1,5 +1,7 @@
 import {
+  isContextOverflowMessage,
   messageFromUpstreamEvent,
+  normalizeContextOverflowMessage,
   packSignature,
   stopReasonFromResponse,
   usageFromResponse,
@@ -8,7 +10,7 @@ import {
 // Stateful Responses SSE -> Anthropic Messages SSE translator. OpenAI may
 // interleave parallel output items, so every block is correlated by item id
 // instead of relying on one global "currently open" block.
-export function createStreamTranslator(requestedModel) {
+export function createStreamTranslator(requestedModel, contextManagement = null) {
   let nextIndex = 0;
   let sawFunctionCall = false;
   let sawRefusal = false;
@@ -187,6 +189,7 @@ export function createStreamTranslator(requestedModel) {
               stop_sequence: null,
             },
             usage: usageFromResponse(response.usage),
+            ...(contextManagement ? { context_management: contextManagement } : {}),
           }),
           evt('message_stop', { type: 'message_stop' }),
         ];
@@ -219,7 +222,11 @@ function evt(event, data) {
 }
 
 function errorEvent(message) {
-  return evt('error', { type: 'error', error: { type: 'api_error', message } });
+  const type = isContextOverflowMessage(message) ? 'invalid_request_error' : 'api_error';
+  return evt('error', {
+    type: 'error',
+    error: { type, message: normalizeContextOverflowMessage(message) },
+  });
 }
 
 export function createSSEParser({ maxBufferBytes = 16 * 1024 * 1024 } = {}) {

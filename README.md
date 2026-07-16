@@ -11,6 +11,18 @@ gptCode starts the stock `claude` executable with a session-local Anthropic-comp
 
 Claude Code and Codex have different strengths. gptCode combines Claude Code's mature terminal harness with GPT reasoning models without modifying either installed CLI.
 
+### Native-first design contract
+
+Claude Code is the product shell and remains authoritative for its terminal UI, permissions, tools, skills, MCP, hooks, agents, Workflows, session history, model and effort menus, retries, and compaction. gptCode is a provider-protocol adapter, not a replacement agent framework.
+
+When the Anthropic and Codex protocols differ, gptCode follows this order:
+
+1. Use a documented Claude Code setting or built-in feature.
+2. Translate the standard Anthropic request/response semantics faithfully at the provider boundary.
+3. If faithful translation is impossible, fail clearly instead of silently inventing different behavior.
+
+Custom schedulers, transcript formats, task runners, context summarizers, and parallel agent systems are out of scope. A compatibility shim must be minimal, isolated from saved Claude state, and covered by a regression test.
+
 ```text
 claude (isolated gptCode profile)
         │ Anthropic Messages API
@@ -29,7 +41,7 @@ ChatGPT Codex backend  ◄── short-lived access token owned by Codex CLI
 - A ChatGPT login in Codex: run `codex login`, then confirm with `codex login status`.
 - Codex file-based credential storage. If you explicitly changed `cli_auth_credentials_store` to `keyring`, gptCode cannot read the resulting short-lived access token.
 
-The current release is live-tested on Windows 11 with Node 22.17.0, Claude Code 2.1.207, and Codex CLI 0.144.1. The offline suite targets Windows, macOS, and Linux on Node 20 and 22.
+The current release is live-tested on Windows 11 with Node 22.17.0, Claude Code 2.1.211, and Codex CLI 0.144.4. The offline suite targets Windows, macOS, and Linux on Node 20 and 22.
 
 ## Install
 
@@ -37,6 +49,13 @@ From an existing checkout:
 
 ```powershell
 npm install -g .
+gptcode doctor
+```
+
+Directly from the public GitHub repository:
+
+```powershell
+npm install -g github:ItayCohen-Prog/gptCode#v1.1.1
 gptcode doctor
 ```
 
@@ -157,7 +176,11 @@ Important fields:
 - `launcher.enableToolSearch`: preserve Claude MCP tool search when using a third-party base URL.
 - `launcher.env`: additional child-only environment values. Provider routing and credential variables are reserved and cannot be overridden here.
 
-gptCode does not prune history based on context pressure and does not implement a custom compactor. It gives Claude Code's native auto-compactor a fixed 270,000-token window; Claude Code decides when and how to summarize, including inside native subagents and Workflows. GPT-5.3-Codex-Spark is omitted from `/model` because its 128,000-token window is incompatible with that session-wide setting.
+gptCode does not prune user/assistant history and does not implement a custom summarizer. It gives Claude Code's native auto-compactor a fixed 270,000-token window; Claude Code decides when and how to run summary compaction, including inside native subagents and Workflows. GPT-5.3-Codex-Spark is omitted from `/model` because its 128,000-token window is incompatible with that session-wide setting.
+
+Claude Code also sends the standard Anthropic `context_management` contract before summary compaction. Because the Codex Responses endpoint does not accept that field, gptCode applies its documented tool-result and thinking-block edits to the upstream request only, returns Anthropic-compatible edit statistics, and uses the same edited view for token counting and generation. The isolated Claude transcript remains complete and unmodified. Unsupported server-side summary edits fail clearly rather than being reimplemented with a bespoke gptCode summarizer; Claude Code's own `/compact` and auto-compaction remain authoritative.
+
+The bundled `claude-api` provider skill is `user-invocable-only` in gptCode's temporary isolated Claude settings. This uses Claude Code's native `skillOverrides` behavior: the skill cannot be auto-selected by a Workflow or subagent merely because a task mentions Claude Code, but users can still run `/claude-api` intentionally. gptCode does not rewrite skill payloads or inject a custom skill-routing prompt.
 
 Supported environment variables:
 
@@ -184,10 +207,11 @@ Supported environment variables:
 | Structured output / `--json-schema` | Object-root schemas mapped, unit-tested, and live-tested; non-object tool schemas fail clearly because both provider tool contracts require object inputs |
 | Strict function schemas | Mapped and unit-tested |
 | Built-in Agent and Workflow routing | Live-tested with genuine Claude Agent/Workflow fan-out; defaults to native model/effort inheritance |
+| Claude context management | Native tool-result/thinking edits mapped at the provider boundary; saved history remains untouched |
 | MCP/tool search | Enabled; requires broader live regression coverage |
 | Project skills, hooks, commands, and agents | Handled by Claude Code in the isolated profile |
 | Anthropic server-hosted tools | Explicitly rejected; they are not silently dropped |
-| Token counting | Conservative approximation, not model-exact |
+| Token counting | Conservative content-density approximation using the same native context-management view as generation; not model-exact |
 
 ### Deliberate compatibility behavior
 
@@ -195,6 +219,7 @@ Supported environment variables:
 - Unsupported input blocks fail with a clear 400 instead of silently changing the prompt.
 - Malformed function-call arguments fail translation instead of becoming `{}`.
 - Codex's subscription backend is stream-only; gptCode aggregates streams when Claude requested JSON.
+- GPT context-window failures are returned as Anthropic `invalid_request_error` / `Prompt is too long`, allowing Claude Code's native recovery path instead of misclassifying them as generic server errors.
 - The backend currently rejects `max_output_tokens`, so gptCode cannot enforce Claude's requested output cap upstream.
 - Claude's `--output-format json` cost fields are calculated from the virtual Claude family and are not authoritative for ChatGPT-plan usage. Use native `/status` plus the gptCode footer for current routing; use Codex/ChatGPT account surfaces for quota information.
 - Detached/background Agent View modes are intentionally rejected until gptCode has a durable isolated proxy broker. The launcher blocks detached flags and interactive `agents`, and disables the in-session Agent View affordance; foreground built-in Agent and Workflow tools remain supported.

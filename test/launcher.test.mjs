@@ -209,6 +209,7 @@ test('session settings select the real GPT model and allow isolated user overrid
     'claude-gptcode-gpt-5.6-luna',
   ]);
   assert.equal(defaults.enforceAvailableModels, true);
+  assert.equal(defaults.skillOverrides['claude-api'], 'user-invocable-only');
 
   const settings = buildSessionSettings(config, {
     effortLevel: 'high',
@@ -225,6 +226,7 @@ test('session settings select the real GPT model and allow isolated user overrid
   assert.equal(settings.enforceAvailableModels, true);
   assert.equal(settings.effortLevel, 'high');
   assert.match(settings.statusLine.command, /statusline\.mjs/);
+  assert.equal(settings.skillOverrides['claude-api'], 'user-invocable-only');
 });
 
 test('resume and continue launches do not replace the model stored in the session', () => {
