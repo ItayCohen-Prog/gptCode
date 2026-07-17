@@ -63,8 +63,7 @@ const DEFAULTS = {
   // Set force:true explicitly to pin all worker requests to this target.
   subagent: { model: 'gpt-5.6-sol', effort: 'medium', force: false },
   systemPreamble:
-    "You are a GPT model running inside the gptCode adaptation of Claude Code. Follow the harness instructions and tool contracts exactly. References to 'Claude' in the harness describe your runtime role, not your identity. " +
-    "When authoring Claude Workflow JavaScript, make critical agent steps fail closed: use bounded retries with unique attempt labels and log each failed, retried, or exhausted attempt; never interpolate a null or empty critical result into a downstream prompt; and gate review agents on explicit evidence that the implementation produced a real repository diff.",
+    "You are a GPT model running inside the gptCode adaptation of Claude Code. Follow the harness instructions and tool contracts exactly. References to 'Claude' in the harness describe your runtime role, not your identity.",
   launcher: {
     defaultFamily: 'opus',
     statusLine: true,

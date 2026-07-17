@@ -46,6 +46,7 @@ const config = {
       ANTHROPIC_AUTH_TOKEN: 'wrong',
       CLAUDE_CONFIG_DIR: 'C:/normal/.claude',
       OPENAI_API_KEY: 'must-not-survive',
+      GPTCODE_ACTIVE: 'config-value-must-not-win',
       SAFE_CUSTOM_VALUE: 'kept',
     },
   },
@@ -98,6 +99,7 @@ test('Claude child environment enforces isolated state and protected routing', (
     CLAUDE_CODE_DISABLE_AGENT_VIEW: process.env.CLAUDE_CODE_DISABLE_AGENT_VIEW,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC,
     DISABLE_AUTOUPDATER: process.env.DISABLE_AUTOUPDATER,
+    GPTCODE_ACTIVE: process.env.GPTCODE_ACTIVE,
     CLAUDE_CODE_AUTO_COMPACT_WINDOW: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW,
     CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE,
     DISABLE_AUTO_COMPACT: process.env.DISABLE_AUTO_COMPACT,
@@ -119,6 +121,7 @@ test('Claude child environment enforces isolated state and protected routing', (
   process.env.CLAUDE_CODE_DISABLE_AGENT_VIEW = '0';
   process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1';
   process.env.DISABLE_AUTOUPDATER = '0';
+  process.env.GPTCODE_ACTIVE = 'ambient-value-must-not-win';
   process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '999999';
   process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = '99';
   process.env.DISABLE_AUTO_COMPACT = '1';
@@ -159,6 +162,7 @@ test('Claude child environment enforces isolated state and protected routing', (
     assert.equal(env.CLAUDE_CODE_DISABLE_AGENT_VIEW, '1');
     assert.equal(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, undefined);
     assert.equal(env.DISABLE_AUTOUPDATER, '1');
+    assert.equal(env.GPTCODE_ACTIVE, '1');
     assert.equal(env.SAFE_CUSTOM_VALUE, 'kept');
   } finally {
     restore('OPENAI_API_KEY', previous.OPENAI_API_KEY);
@@ -167,6 +171,7 @@ test('Claude child environment enforces isolated state and protected routing', (
     restore('CLAUDE_CODE_OAUTH_TOKEN', previous.CLAUDE_CODE_OAUTH_TOKEN);
     restore('HTTPS_PROXY', previous.HTTPS_PROXY);
     restore('CLAUDE_CONFIG_DIR', previous.CLAUDE_CONFIG_DIR);
+    restore('GPTCODE_ACTIVE', previous.GPTCODE_ACTIVE);
     restore('ANTHROPIC_SMALL_FAST_MODEL', previous.ANTHROPIC_SMALL_FAST_MODEL);
     restore('GPTCODE_MODEL', previous.GPTCODE_MODEL);
     restore('GPTCODE_EFFORT', previous.GPTCODE_EFFORT);

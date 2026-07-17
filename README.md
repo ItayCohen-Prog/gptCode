@@ -146,7 +146,7 @@ Claude isolation is a release invariant, not a convention. Codex OAuth ownership
 
 Project-owned files such as `CLAUDE.md`, `.claude/settings.json`, project skills, and `.mcp.json` still load by default because they are part of the project being worked on. `gptcode --clean` limits Claude setting sources to the isolated user profile when troubleshooting.
 
-Running gptCode does not set persistent environment variables, modify PATH, install a Claude plugin, or write to normal Claude user settings. The isolated Claude child has telemetry, error reporting, and its auto-updater disabled. Gateway model discovery still requires Claude's model-list request, so gptCode cannot use Claude's broader "disable all nonessential traffic" switch. The proxy may ask Codex itself to refresh the shared login cache when required; use `GPTCODE_CODEX_HOME` if even that normal Codex-owned update must be separated. Uninstalling the npm package does not remove `~/.gptcode`; delete that directory separately only if you also want to delete gptCode session history and settings.
+Running gptCode does not set persistent environment variables, modify PATH, install a Claude plugin, or write to normal Claude user settings. Its isolated Claude process tree carries the inert child-only marker `GPTCODE_ACTIVE=1` so downstream launchers can recognize and scrub inherited gptCode provider routing before starting normal Claude Code; the marker does not change Claude behavior. The isolated Claude child has telemetry, error reporting, and its auto-updater disabled. Gateway model discovery still requires Claude's model-list request, so gptCode cannot use Claude's broader "disable all nonessential traffic" switch. The proxy may ask Codex itself to refresh the shared login cache when required; use `GPTCODE_CODEX_HOME` if even that normal Codex-owned update must be separated. Uninstalling the npm package does not remove `~/.gptcode`; delete that directory separately only if you also want to delete gptCode session history and settings.
 
 ## Configuration
 
@@ -171,7 +171,7 @@ Important fields:
 - `reasoning.budgetTiers`: legacy extended-thinking budget mapping.
 - `text.verbosity`: optional Responses verbosity.
 - `subagent`: Claude Code Agent/Workflow routing policy. The default `force: false` preserves native inheritance and explicit per-agent choices. Set `force: true` only when you intentionally want every worker pinned to the configured model/effort.
-- `systemPreamble`: short identity/adapter preamble; set `null` or an empty string to disable.
+- `systemPreamble`: short identity/adapter preamble; the default does not prescribe tools, agents, Workflows, retries, reviews, or completion policy. Set `null` or an empty string to disable.
 - `launcher.statusLine`: enable the backend-aware gptCode footer.
 - `launcher.enableToolSearch`: preserve Claude MCP tool search when using a third-party base URL.
 - `launcher.env`: additional child-only environment values. Provider routing and credential variables are reserved and cannot be overridden here.
