@@ -102,7 +102,7 @@ Use Claude's built-in `/status` command for the session version, ID, working dir
 
 ## OAuth only—no API key
 
-gptCode does not use `OPENAI_API_KEY`, does not fall back to API billing, and strips ambient OpenAI and Anthropic provider variables from the Claude child process.
+gptCode does not use `OPENAI_API_KEY`, does not fall back to API billing, and strips ambient OpenAI and Anthropic API-billing variables from the launcher, proxy, and Claude child while preserving the Codex OAuth credential path.
 
 The authentication flow is deliberately narrow:
 

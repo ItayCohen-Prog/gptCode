@@ -14,6 +14,7 @@ const AUTO_COMPACT_WINDOW = 270_000;
 const rawArgs = process.argv.slice(2);
 
 async function main() {
+  scrubLauncherProviderEnvironment();
   if (rawArgs.length === 1 && ['--help', '-h', 'help'].includes(rawArgs[0])) return printHelp();
   if (rawArgs.length === 1 && ['--version', '-v', 'version'].includes(rawArgs[0])) return console.log(PACKAGE.version);
 
@@ -30,6 +31,24 @@ async function main() {
   if (command === 'auth') return authCommand(rawArgs.slice(1));
   if (isServeRequest(rawArgs)) return serve();
   return launchClaude();
+}
+
+function scrubLauncherProviderEnvironment(env = process.env) {
+  // gptCode authenticates only with Codex OAuth. Drop ambient API-billing
+  // credentials from the launcher itself before it resolves auth or spawns
+  // either the local proxy or Claude, so no process in the routed tree can
+  // accidentally observe or adopt them.
+  for (const name of [
+    'OPENAI_API_KEY',
+    'OPENAI_BASE_URL',
+    'ANTHROPIC_API_KEY',
+    'ANTHROPIC_AUTH_TOKEN',
+    'ANTHROPIC_BASE_URL',
+    'CLAUDE_CODE_OAUTH_TOKEN',
+  ]) {
+    delete env[name];
+  }
+  return env;
 }
 
 function blockedAgentView(args) {
@@ -877,6 +896,7 @@ export {
   rememberPickerAliases,
   resolveSelectedModel,
   scavengeRuntimeSettings,
+  scrubLauncherProviderEnvironment,
   sessionModelForResume,
   shouldPreserveResumedModel,
 };
