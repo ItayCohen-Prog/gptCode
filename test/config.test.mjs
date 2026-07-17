@@ -5,6 +5,29 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from '../src/config.mjs';
 
+test('default system preamble is identity-only and leaves Workflow policy to Claude Code', () => {
+  const expected = 'You are a GPT model running inside the gptCode adaptation of Claude Code. ' +
+    "Follow the harness instructions and tool contracts exactly. References to 'Claude' in the harness " +
+    'describe your runtime role, not your identity.';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gptcode-default-preamble-'));
+  const file = path.join(dir, 'missing-config.json');
+  const previous = process.env.GPTCODE_CONFIG;
+  process.env.GPTCODE_CONFIG = file;
+  try {
+    const preamble = loadConfig().systemPreamble;
+    const example = JSON.parse(fs.readFileSync(
+      new URL('../gptcode.config.example.json', import.meta.url),
+      'utf8',
+    ));
+    assert.equal(preamble, expected);
+    assert.equal(example.systemPreamble, expected);
+  } finally {
+    if (previous === undefined) delete process.env.GPTCODE_CONFIG;
+    else process.env.GPTCODE_CONFIG = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('native picker config accepts one or more distinct valid GPT fallbacks', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gptcode-config-'));
   const file = path.join(dir, 'config.json');

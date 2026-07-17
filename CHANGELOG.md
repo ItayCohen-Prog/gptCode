@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows Keep a Changelog and releases use Semantic Versioning.
 
+## [Unreleased]
+
+### Fixed
+
+- Removed adapter-specific Workflow retry and evidence-gate instructions from the default system preamble. Claude Code once again owns native Workflow orchestration, retry behavior, review policy, and completion decisions without gptCode steering them.
+- Added an inert `GPTCODE_ACTIVE=1` child-process marker so downstream launchers can prevent gptCode provider settings from leaking into normal Claude Code sessions.
+
 ## [1.1.1] - 2026-07-16
 
 ### Fixed

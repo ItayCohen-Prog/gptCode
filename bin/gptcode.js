@@ -397,6 +397,10 @@ function buildClaudeEnvironment(config, port, token, parsed, modelCatalog = conf
     DISABLE_ERROR_REPORTING: '1',
     DISABLE_AUTOUPDATER: '1',
     ENABLE_TOOL_SEARCH: config.launcher.enableToolSearch === false ? 'false' : 'true',
+    // An inert inheritance marker lets a downstream launcher distinguish this
+    // provider-routed process tree from a normal Claude Code process. It does
+    // not participate in Claude behavior, prompting, routing, or credentials.
+    GPTCODE_ACTIVE: '1',
     GPTCODE_STATUS_AUTH: 'Codex OAuth',
     GPTCODE_MODEL_ALIASES: JSON.stringify(Object.fromEntries(modelCatalog.flatMap((entry) => [
       [entry.id, entry.model],
@@ -566,6 +570,7 @@ const RESERVED_PROVIDER_ENV = [
   'CLAUDE_CODE_DISABLE_AGENT_VIEW',
   'MAX_THINKING_TOKENS',
   'CODEX_ACCESS_TOKEN',
+  'GPTCODE_ACTIVE',
   'GPTCODE_MODEL',
   'GPTCODE_EFFORT',
   'GPTCODE_MODEL_ALIASES',

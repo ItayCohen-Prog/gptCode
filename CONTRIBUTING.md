@@ -18,6 +18,8 @@ Treat Claude Code as the harness and gptCode as a provider-protocol adapter. Bef
 
 Do not add a custom compactor, transcript rewriter, scheduler, agent runner, permissions system, skill loader, model picker, or retry loop. A provider-boundary shim is acceptable only when Codex cannot consume a standard Anthropic field directly; it must preserve the field's semantics, avoid mutating Claude's saved state, and include regression coverage. If the semantics cannot be preserved, return a clear compatibility error.
 
+The default system preamble may identify GPT's adapter role, but it must not prescribe tool selection, skill routing, agent or Workflow structure, retries, review gates, or completion policy. Those decisions belong to Claude Code and the user's task instructions.
+
 ## Pull requests
 
 - Add regression tests for translation, streaming, lifecycle, or isolation changes.

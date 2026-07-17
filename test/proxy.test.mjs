@@ -321,7 +321,10 @@ test('non-streaming request translates both directions', async () => {
   assert.deepEqual(lastUpstreamBody.include, ['reasoning.encrypted_content']);
   assert.equal(lastUpstreamBody.temperature, undefined);
   assert.ok(lastUpstreamBody.instructions.includes('You are Claude Code.'));
-  assert.ok(lastUpstreamBody.instructions.includes('never interpolate a null or empty critical result'));
+  assert.ok(lastUpstreamBody.instructions.startsWith(
+    'You are a GPT model running inside the gptCode adaptation of Claude Code.',
+  ));
+  assert.doesNotMatch(lastUpstreamBody.instructions, /never interpolate a null or empty critical result/i);
   assert.equal(lastUpstreamBody.tools.length, 1);
   assert.equal(lastUpstreamBody.tools[0].name, 'Read');
 
