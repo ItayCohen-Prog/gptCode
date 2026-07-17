@@ -14,6 +14,7 @@ import {
   rememberPickerAliases,
   resolveSelectedModel,
   scavengeRuntimeSettings,
+  scrubLauncherProviderEnvironment,
   sessionModelForResume,
   shouldPreserveResumedModel,
 } from '../bin/gptcode.js';
@@ -51,6 +52,31 @@ const config = {
     },
   },
 };
+
+test('launcher drops ambient API-billing credentials but preserves Codex OAuth', () => {
+  const env = {
+    OPENAI_API_KEY: 'must-not-survive',
+    OPENAI_BASE_URL: 'https://api.openai.invalid',
+    ANTHROPIC_API_KEY: 'must-not-survive',
+    ANTHROPIC_AUTH_TOKEN: 'must-not-survive',
+    ANTHROPIC_BASE_URL: 'https://api.anthropic.invalid',
+    CLAUDE_CODE_OAUTH_TOKEN: 'must-not-survive',
+    CODEX_ACCESS_TOKEN: 'codex-oauth-token',
+    CODEX_HOME: 'C:/isolated/codex',
+    SAFE_CUSTOM_VALUE: 'kept',
+  };
+
+  assert.equal(scrubLauncherProviderEnvironment(env), env);
+  assert.equal(env.OPENAI_API_KEY, undefined);
+  assert.equal(env.OPENAI_BASE_URL, undefined);
+  assert.equal(env.ANTHROPIC_API_KEY, undefined);
+  assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined);
+  assert.equal(env.ANTHROPIC_BASE_URL, undefined);
+  assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
+  assert.equal(env.CODEX_ACCESS_TOKEN, 'codex-oauth-token');
+  assert.equal(env.CODEX_HOME, 'C:/isolated/codex');
+  assert.equal(env.SAFE_CUSTOM_VALUE, 'kept');
+});
 
 test('launcher-only flags are consumed while Claude flags pass through', () => {
   const parsed = parseLauncherArgs([
